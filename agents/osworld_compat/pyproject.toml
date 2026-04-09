@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "browsergym-agent-osworld-compat"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "browsergym-experiments",
+    "browsergym-webarena-verified",
+    "anthropic>=0.40.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-mock"]
+
+[tool.hatch.build.targets.wheel]
+# flat layout — no src/ subdirectory
+packages = ["."]
+include = ["agent.py", "prompts.py", "click_fix.py", "run.py"]

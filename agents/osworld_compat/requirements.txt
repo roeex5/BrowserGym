@@ -1,0 +1,3 @@
+browsergym-experiments
+browsergym-webarena-verified
+anthropic>=0.40.0
