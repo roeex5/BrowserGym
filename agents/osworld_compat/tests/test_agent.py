@@ -198,3 +198,92 @@ def test_vllm_agent_default_params():
     assert agent._temperature == 0.0
     assert agent._top_p == 0.9
     assert agent._resize_for_qwen is True
+
+
+from agent import EVOCUAOsworldAgent
+import json as _json
+
+
+@pytest.fixture
+def evocua_agent():
+    return EVOCUAOsworldAgent(
+        model_name="meituan/EvoCUA-32B-20260105",
+        base_url="http://localhost:8100/v1",
+        api_key="none",
+    )
+
+
+def _tool_call(action: str, **kwargs) -> str:
+    """Build a raw EVOCUA <tool_call> response string."""
+    args = {"action": action, **kwargs}
+    return f"Action: do it.\n<tool_call>\n{_json.dumps({'name': 'computer_use', 'arguments': args})}\n</tool_call>"
+
+
+def test_evocua_parse_left_click(evocua_agent):
+    response = _tool_call("left_click", coordinate=[628, 922])
+    assert evocua_agent._parse_action(response) == "mouse_click(628, 922)"
+
+
+def test_evocua_parse_double_click(evocua_agent):
+    response = _tool_call("double_click", coordinate=[300, 400])
+    assert evocua_agent._parse_action(response) == "mouse_dblclick(300, 400)"
+
+
+def test_evocua_parse_right_click(evocua_agent):
+    response = _tool_call("right_click", coordinate=[100, 200])
+    assert evocua_agent._parse_action(response) == "mouse_click(100, 200, button='right')"
+
+
+def test_evocua_parse_type(evocua_agent):
+    response = _tool_call("type", text="hello world")
+    assert evocua_agent._parse_action(response) == "keyboard_type('hello world')"
+
+
+def test_evocua_parse_key(evocua_agent):
+    response = _tool_call("key", keys=["ctrl", "l"])
+    assert evocua_agent._parse_action(response) == 'keyboard_press("ctrl+l")'
+
+
+def test_evocua_parse_scroll(evocua_agent):
+    response = _tool_call("scroll", coordinate=[500, 300], pixels=200)
+    assert evocua_agent._parse_action(response) == "scroll_at(500, 300, 0, -200)"
+
+
+def test_evocua_terminate_success_outputs_mutate_json(evocua_agent):
+    """terminate(success) must produce valid JSON matching AgentResponseEvaluator format."""
+    response = _tool_call("terminate", status="success")
+    action = evocua_agent._parse_action(response)
+    # Must be a send_msg_to_user call
+    assert action.startswith("send_msg_to_user(")
+    # Extract the JSON string from the action
+    inner = action[len("send_msg_to_user("):-1]
+    # The inner value is a repr'd Python string, eval it
+    msg = eval(inner)
+    parsed = _json.loads(msg)
+    assert parsed["task_type"] == "mutate"
+    assert parsed["status"] == "SUCCESS"
+
+
+def test_evocua_terminate_failure_reports_infeasible(evocua_agent):
+    response = _tool_call("terminate", status="failure")
+    assert evocua_agent._parse_action(response) == 'report_infeasible("Task cannot be completed.")'
+
+
+def test_evocua_uses_s2_system_prompt(evocua_agent):
+    """EVOCUAOsworldAgent must use the native S2 tool_call system prompt."""
+    assert "<tool_call>" in evocua_agent._system_prompt
+    assert "computer_use" in evocua_agent._system_prompt
+
+
+def test_evocua_user_message_no_axtree(evocua_agent):
+    """EVOCUAOsworldAgent user message must be screenshot-only (no AXTree)."""
+    obs = {
+        "screenshot": __import__("numpy").zeros((720, 1280, 3), dtype=__import__("numpy").uint8),
+        "axtree_txt": "[button] Add to cart [role=button]",
+        "goal": "Add item to wishlist",
+        "last_action": "",
+        "last_action_error": "",
+    }
+    blocks = evocua_agent._build_user_message(obs)
+    text_blocks = [b for b in blocks if b.get("type") == "text"]
+    assert all("AXTree" not in b["text"] and "Accessibility" not in b["text"] for b in text_blocks)

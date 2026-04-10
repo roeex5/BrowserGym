@@ -5,7 +5,7 @@ import dataclasses
 
 from browsergym.experiments import AbstractAgentArgs, EnvArgs, ExpArgs, get_exp_result
 
-from agent import ClaudeOsworldAgent, VLLMOsworldAgent
+from agent import ClaudeOsworldAgent, VLLMOsworldAgent, EVOCUAOsworldAgent
 
 
 @dataclasses.dataclass
@@ -16,6 +16,29 @@ class ClaudeAgentArgs(AbstractAgentArgs):
     def make_agent(self):
         return ClaudeOsworldAgent(
             model_name=self.model_name,
+            use_element_from_point=self.use_element_from_point,
+        )
+
+
+@dataclasses.dataclass
+class EVOCUAAgentArgs(AbstractAgentArgs):
+    """Agent args for EVOCUAOsworldAgent — native S2 prompt, no AXTree, <tool_call> parser."""
+    model_name: str = "meituan/EvoCUA-32B-20260105"
+    base_url: str = "http://localhost:8000/v1"
+    api_key: str = "none"
+    max_tokens: int = 4096
+    temperature: float = 0.0
+    top_p: float = 0.9
+    use_element_from_point: bool = True
+
+    def make_agent(self):
+        return EVOCUAOsworldAgent(
+            model_name=self.model_name,
+            base_url=self.base_url,
+            api_key=self.api_key,
+            max_tokens=self.max_tokens,
+            temperature=self.temperature,
+            top_p=self.top_p,
             use_element_from_point=self.use_element_from_point,
         )
 
@@ -55,9 +78,9 @@ def parse_args():
     parser.add_argument(
         "--backend",
         type=str,
-        choices=["claude", "vllm"],
+        choices=["claude", "vllm", "evocua"],
         default="claude",
-        help="Inference backend: 'claude' (Anthropic API) or 'vllm' (OpenAI-compat endpoint)",
+        help="Inference backend: 'claude' (Anthropic API), 'vllm' (OpenAI-compat), or 'evocua' (EVOCUA S2 native prompt)",
     )
     parser.add_argument("--model_name", type=str, default=None,
                         help="Model name (default: claude-sonnet-4-6 for claude, evocua-32b for vllm)")
@@ -93,6 +116,16 @@ def main():
     if args.backend == "claude":
         model_name = args.model_name or "claude-sonnet-4-6"
         agent_args = ClaudeAgentArgs(model_name=model_name, use_element_from_point=use_efp)
+    elif args.backend == "evocua":
+        model_name = args.model_name or "meituan/EvoCUA-32B-20260105"
+        agent_args = EVOCUAAgentArgs(
+            model_name=model_name,
+            base_url=args.vllm_base_url,
+            api_key=args.vllm_api_key,
+            temperature=args.vllm_temperature,
+            max_tokens=args.vllm_max_tokens,
+            use_element_from_point=use_efp,
+        )
     else:  # vllm
         model_name = args.model_name or "evocua-32b"
         agent_args = VLLMAgentArgs(

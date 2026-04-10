@@ -13,7 +13,13 @@ from browsergym.utils.obs import flatten_axtree_to_str
 
 from click_fix import mouse_click as efp_mouse_click
 from click_fix import mouse_click_direct
-from prompts import build_system_prompt, build_user_message, build_user_message_openai
+from prompts import (
+    build_system_prompt,
+    build_user_message,
+    build_user_message_openai,
+    build_system_prompt_evocua_s2,
+    build_user_message_evocua_s2,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -216,3 +222,82 @@ class VLLMOsworldAgent(OsworldCompatAgent):
             top_p=self._top_p,
         )
         return response.choices[0].message.content
+
+
+class EVOCUAOsworldAgent(VLLMOsworldAgent):
+    """EVOCUA-specific agent using the native OSWorld S2 prompt and <tool_call> output format.
+
+    EvoCUA-32B/8B was trained with S2 prompt (tool_call XML) in coordinate_type="relative"
+    mode — coordinates are 0-999 matching our mouse_click convention exactly.
+
+    Differences from VLLMOsworldAgent:
+    - Uses build_system_prompt_evocua_s2() (S2 tool_call format, no AXTree)
+    - Uses build_user_message_evocua_s2() (screenshot + task only, no AXTree)
+    - Overrides _parse_action() to parse <tool_call> XML instead of ```action blocks
+    - Maps EVOCUA actions → BrowserGym action strings
+    """
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        # Override the system prompt with the native EVOCUA S2 prompt
+        self._system_prompt = build_system_prompt_evocua_s2()
+
+    def _build_user_message(self, obs: dict) -> list[dict]:
+        return build_user_message_evocua_s2(obs)
+
+    def _parse_action(self, response: str) -> str:
+        """Parse EVOCUA S2 <tool_call> XML output into a BrowserGym action string."""
+        import json as _json
+        import re as _re
+
+        # Extract all <tool_call>...</tool_call> blocks
+        tool_calls = _re.findall(r"<tool_call>\s*(.*?)\s*</tool_call>", response, _re.DOTALL)
+
+        for raw in tool_calls:
+            try:
+                obj = _json.loads(raw)
+            except Exception:
+                continue
+            if obj.get("name") != "computer_use":
+                continue
+            args = obj.get("arguments", {})
+            action = args.get("action", "")
+            coord = args.get("coordinate", [])
+
+            if action in ("left_click", "click") and len(coord) == 2:
+                x, y = coord
+                return f"mouse_click({x}, {y})"
+            elif action == "double_click" and len(coord) == 2:
+                x, y = coord
+                return f"mouse_dblclick({x}, {y})"
+            elif action == "right_click" and len(coord) == 2:
+                x, y = coord
+                # BrowserGym mouse_click supports button arg
+                return f"mouse_click({x}, {y}, button='right')"
+            elif action == "type":
+                text = args.get("text", "")
+                return f'keyboard_type({repr(text)})'
+            elif action == "key":
+                keys = args.get("keys", args.get("key", []))
+                if isinstance(keys, list):
+                    key_str = "+".join(keys)
+                else:
+                    key_str = str(keys)
+                return f'keyboard_press("{key_str}")'
+            elif action == "scroll" and len(coord) == 2:
+                x, y = coord
+                pixels = args.get("pixels", 0)
+                # scroll_at(x, y, dx, dy) — EVOCUA scroll is vertical only
+                dy = -pixels if pixels else -300  # negative pixels = scroll up
+                return f"scroll_at({x}, {y}, 0, {dy})"
+            elif action == "terminate":
+                status = args.get("status", "success")
+                if status == "success":
+                    # AgentResponseEvaluator expects JSON: {"task_type": "mutate", "status": "SUCCESS", ...}
+                    mutate_response = '{"task_type": "mutate", "status": "SUCCESS", "retrieved_data": null}'
+                    return f'send_msg_to_user({repr(mutate_response)})'
+                else:
+                    return 'report_infeasible("Task cannot be completed.")'
+
+        # Fallback: no valid tool_call found — try parent parser on response
+        return super()._parse_action(response)
