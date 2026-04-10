@@ -102,14 +102,30 @@ def _run_one_episode(
     t0 = time.time()
     reward, n_steps, error = 0.0, 0, None
 
-    try:
-        exp_args.run()
-        result = get_exp_result(exp_args.exp_dir)
-        record = result.get_exp_record()
-        reward = float(record.get("cum_reward", 0.0))
-        n_steps = int(record.get("n_steps", 0))
-    except Exception as exc:
-        error = str(exc)[:120]
+    _RETRYABLE = ("connectionerror", "apiconnection", "connection reset",
+                  "connection refused", "remotedisconnected", "500")
+
+    for attempt in range(3):
+        try:
+            exp_args.run()
+            result = get_exp_result(exp_args.exp_dir)
+            record = result.get_exp_record()
+            reward = float(record.get("cum_reward", 0.0))
+            n_steps = int(record.get("n_steps", 0))
+            error = None
+            break
+        except Exception as exc:
+            exc_str = str(exc)
+            exc_type = type(exc).__name__
+            is_retryable = any(
+                kw in exc_str.lower() or kw in exc_type.lower()
+                for kw in _RETRYABLE
+            )
+            if is_retryable and attempt < 2:
+                time.sleep(10 * (attempt + 1))
+                continue
+            error = exc_str[:120]
+            break
 
     return {
         "task_name": task_name,
@@ -189,7 +205,7 @@ def run_pass(
 def main() -> None:
     p = argparse.ArgumentParser(description="Temperature sweep for GRPO task calibration")
     p.add_argument("--n_tasks",   type=int, default=100, help="Tasks for pass 1")
-    p.add_argument("--n_workers", type=int, default=4,   help="Parallel workers")
+    p.add_argument("--n_workers", type=int, default=2,   help="Parallel workers")
     p.add_argument("--base_url",  default="http://localhost:8100/v1")
     p.add_argument("--model_name", default="meituan/EvoCUA-32B-20260105")
     p.add_argument("--max_steps", type=int, default=15)
