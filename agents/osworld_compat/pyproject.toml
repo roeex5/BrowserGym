@@ -10,7 +10,6 @@ dependencies = [
     "browsergym-experiments",
     "browsergym-webarena-verified",
     "anthropic>=0.40.0",
-    "tqdm>=4.67.3",
 ]
 
 [project.optional-dependencies]
@@ -20,9 +19,3 @@ dev = ["pytest", "pytest-mock"]
 # flat layout — no src/ subdirectory
 packages = ["."]
 include = ["agent.py", "prompts.py", "click_fix.py", "run.py"]
-
-[dependency-groups]
-dev = [
-    "pytest>=9.0.3",
-    "pytest-mock>=3.15.1",
-]

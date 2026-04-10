@@ -2,10 +2,8 @@
 
 import logging
 import re
-from typing import Any
 
 import anthropic
-import numpy as np
 from browsergym.core.action import functions as bgym_functions
 from browsergym.core.action.highlevel import HighLevelActionSet
 from browsergym.experiments import Agent
@@ -45,6 +43,7 @@ class OsworldCompatAgent(Agent):
     action_set = _build_action_set()
 
     def __init__(self, model_name: str) -> None:
+        super().__init__()
         self.model_name = model_name
         self._history: list = []
         self._system_prompt = build_system_prompt(self.action_set)
@@ -76,8 +75,10 @@ class OsworldCompatAgent(Agent):
     def _parse_action(self, response: str) -> str:
         match = re.search(r"```(?:action)?\s*\n(.*?)\n```", response, re.DOTALL)
         if match:
-            return match.group(1).strip()
-        lines = [l.strip() for l in response.strip().splitlines() if l.strip()]
+            # Take only the first line — multiaction=False requires a single action string
+            first_line = match.group(1).strip().splitlines()[0].strip()
+            return first_line if first_line else "noop()"
+        lines = [line.strip() for line in response.strip().splitlines() if line.strip()]
         return lines[-1] if lines else "noop()"
 
     def _call_llm(self, messages: list) -> str:
