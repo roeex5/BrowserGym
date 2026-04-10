@@ -39,11 +39,22 @@ transfer bidirectionally.
 
 ---
 
-## Phase 4a — Minimal Offline RL Loop  ← NEXT
+## Phase 4a — Minimal Offline RL Loop  ✓ COMPLETE
 
-**Do this before Phase 2.** Get the training machinery working with terminal binary
-reward first. This validates gradient flow, checkpointing, and the data pipeline
-before adding reward complexity.
+All components implemented and end-to-end validated on GB300 server (2026-04-10).
+
+**Serving strategy:** Collection uses vLLM HTTP endpoint (`logprobs=True` → captures `action_logprob` at rollout time).
+Training uses HuggingFace model + LoRA (vLLM stopped to free GPU VRAM). After training, vLLM restarted with updated LoRA weights.
+Restart cost (~5 min for EvoCUA-32B) amortized over N episodes per round.
+
+**End-to-end smoke test results (GB300, 2026-04-10):**
+- Task `webarena_verified.196.516.2` × 2 rollouts: both reward=1.0, `action_logprob` values -21.3/-19.7 (real vLLM token logprobs)
+- GRPO correctly identifies zero-variance group (both succeed — need mixed-outcome tasks for real gradient signal)
+- Trajectory JSON: messages + action_logprob + response all serialised correctly
+- 4 new files: `tasks.py`, `trajectory.py`, `collect.py`, `config.py`, `grpo.py`, `policy.py`, `train.py`, `eval.py`
+- 63 unit tests, all passing
+
+**Why offline first**
 
 ### Why offline first
 
