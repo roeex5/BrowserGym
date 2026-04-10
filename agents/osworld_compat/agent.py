@@ -1,9 +1,11 @@
 """OSWorld-compatible agent for BrowserGym."""
 
 import logging
+import os
 import re
 
 import anthropic
+import openai
 from browsergym.core.action import functions as bgym_functions
 from browsergym.core.action.highlevel import HighLevelActionSet
 from browsergym.experiments import Agent
@@ -11,7 +13,7 @@ from browsergym.experiments.agent import AgentInfo
 from browsergym.utils.obs import flatten_axtree_to_str
 
 from click_fix import mouse_click as fixed_mouse_click
-from prompts import build_system_prompt, build_user_message
+from prompts import build_system_prompt, build_user_message, build_user_message_openai
 
 logger = logging.getLogger(__name__)
 
@@ -103,3 +105,51 @@ class ClaudeOsworldAgent(OsworldCompatAgent):
             messages=messages,
         )
         return response.content[0].text
+
+
+class VLLMOsworldAgent(OsworldCompatAgent):
+    """OpenAI-compatible agent — works with vLLM, TRL inference, and any local model server.
+
+    Reads OPENAI_BASE_URL and OPENAI_API_KEY from the environment (same vars as EVOCUA/OSWorld).
+    Prepends the system prompt as messages[0] (OpenAI convention vs Anthropic's system= param).
+    Uses build_user_message_openai() with smart_resize for Qwen3-VL compatibility.
+
+    For training loops (TRL/LoRA), replace this class with one that calls
+    processor.apply_chat_template(messages) + model.generate() — the messages payload
+    is identical; only the transport changes.
+    """
+
+    def __init__(
+        self,
+        model_name: str = "evocua-32b",
+        base_url: str | None = None,
+        api_key: str | None = None,
+        resize_for_qwen: bool = True,
+        max_tokens: int = 32768,
+        temperature: float = 0.0,
+        top_p: float = 0.9,
+    ) -> None:
+        super().__init__(model_name=model_name)
+        self._client = openai.OpenAI(
+            base_url=base_url or os.environ.get("OPENAI_BASE_URL", "http://localhost:8000/v1"),
+            api_key=api_key or os.environ.get("OPENAI_API_KEY", "none"),
+        )
+        self._resize_for_qwen = resize_for_qwen
+        self._max_tokens = max_tokens
+        self._temperature = temperature
+        self._top_p = top_p
+
+    def _build_user_message(self, obs: dict) -> list[dict]:
+        return build_user_message_openai(obs, resize_for_qwen=self._resize_for_qwen)
+
+    def _call_llm(self, messages: list) -> str:
+        # Prepend system prompt as first message (OpenAI convention)
+        full_messages = [{"role": "system", "content": self._system_prompt}] + messages
+        response = self._client.chat.completions.create(
+            model=self.model_name,
+            messages=full_messages,
+            max_tokens=self._max_tokens,
+            temperature=self._temperature,
+            top_p=self._top_p,
+        )
+        return response.choices[0].message.content

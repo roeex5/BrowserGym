@@ -99,3 +99,75 @@ def test_build_user_message_hook_is_called(agent):
     with patch.object(agent, "_call_llm", return_value="```action\nmouse_click(1,1)\n```"):
         agent.get_action(obs)
     assert len(called) == 1
+
+
+from agent import VLLMOsworldAgent
+
+
+@pytest.fixture
+def vllm_agent():
+    return VLLMOsworldAgent(
+        model_name="test-model",
+        base_url="http://localhost:8000/v1",
+        api_key="none",
+    )
+
+
+def test_vllm_agent_uses_openai_image_format(vllm_agent):
+    obs = {
+        "screenshot": np.zeros((768, 1024, 3), dtype=np.uint8),
+        "axtree_txt": "[button] Submit",
+        "goal": "Click submit",
+        "last_action": "",
+        "last_action_error": "",
+    }
+    blocks = vllm_agent._build_user_message(obs)
+    assert any(b.get("type") == "image_url" for b in blocks)
+    assert not any(b.get("type") == "image" for b in blocks)
+
+
+def test_vllm_agent_prepends_system_prompt(vllm_agent):
+    captured = {}
+
+    def fake_create(**kwargs):
+        captured["messages"] = kwargs["messages"]
+        mock_resp = MagicMock()
+        mock_resp.choices[0].message.content = "```action\nmouse_click(1,1)\n```"
+        return mock_resp
+
+    obs = {
+        "screenshot": np.zeros((768, 1024, 3), dtype=np.uint8),
+        "axtree_txt": "",
+        "goal": "test",
+        "last_action": "",
+        "last_action_error": "",
+    }
+    with patch.object(vllm_agent._client.chat.completions, "create", side_effect=fake_create):
+        vllm_agent.get_action(obs)
+
+    assert captured["messages"][0]["role"] == "system"
+    assert len(captured["messages"][0]["content"]) > 0
+
+
+def test_vllm_agent_returns_parsed_action(vllm_agent):
+    obs = {
+        "screenshot": np.zeros((768, 1024, 3), dtype=np.uint8),
+        "axtree_txt": "[button] Go",
+        "goal": "Click go",
+        "last_action": "",
+        "last_action_error": "",
+    }
+    mock_resp = MagicMock()
+    mock_resp.choices[0].message.content = "```action\nmouse_click(300, 400)\n```"
+    with patch.object(vllm_agent._client.chat.completions, "create", return_value=mock_resp):
+        action, info = vllm_agent.get_action(obs)
+    assert action == "mouse_click(300, 400)"
+    assert info.extra_info["response"] == "```action\nmouse_click(300, 400)\n```"
+
+
+def test_vllm_agent_default_params():
+    agent = VLLMOsworldAgent(model_name="evocua-32b", base_url="http://x", api_key="k")
+    assert agent._max_tokens == 32768
+    assert agent._temperature == 0.0
+    assert agent._top_p == 0.9
+    assert agent._resize_for_qwen is True

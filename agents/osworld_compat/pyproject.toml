@@ -10,6 +10,7 @@ dependencies = [
     "browsergym-experiments",
     "browsergym-webarena-verified",
     "anthropic>=0.40.0",
+    "openai>=1.0.0",
 ]
 
 [project.optional-dependencies]
