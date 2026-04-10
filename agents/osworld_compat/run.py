@@ -11,9 +11,13 @@ from agent import ClaudeOsworldAgent, VLLMOsworldAgent
 @dataclasses.dataclass
 class ClaudeAgentArgs(AbstractAgentArgs):
     model_name: str = "claude-sonnet-4-6"
+    use_element_from_point: bool = True
 
     def make_agent(self):
-        return ClaudeOsworldAgent(model_name=self.model_name)
+        return ClaudeOsworldAgent(
+            model_name=self.model_name,
+            use_element_from_point=self.use_element_from_point,
+        )
 
 
 @dataclasses.dataclass
@@ -25,6 +29,7 @@ class VLLMAgentArgs(AbstractAgentArgs):
     max_tokens: int = 32768
     temperature: float = 0.0
     top_p: float = 0.9
+    use_element_from_point: bool = True
 
     def make_agent(self):
         return VLLMOsworldAgent(
@@ -35,6 +40,7 @@ class VLLMAgentArgs(AbstractAgentArgs):
             max_tokens=self.max_tokens,
             temperature=self.temperature,
             top_p=self.top_p,
+            use_element_from_point=self.use_element_from_point,
         )
 
 
@@ -67,6 +73,8 @@ def parse_args():
                         help="vLLM API key (backend=vllm only)")
     parser.add_argument("--vllm_temperature", type=float, default=0.0)
     parser.add_argument("--vllm_max_tokens", type=int, default=32768)
+    parser.add_argument("--no_efp", action="store_true", default=False,
+                        help="Disable elementFromPoint; use page.mouse.click directly (for debugging)")
     return parser.parse_args()
 
 
@@ -81,9 +89,10 @@ def main():
         task_kwargs={"start_url": args.start_url} if args.task_name == "openended" else {},
     )
 
+    use_efp = not args.no_efp
     if args.backend == "claude":
         model_name = args.model_name or "claude-sonnet-4-6"
-        agent_args = ClaudeAgentArgs(model_name=model_name)
+        agent_args = ClaudeAgentArgs(model_name=model_name, use_element_from_point=use_efp)
     else:  # vllm
         model_name = args.model_name or "evocua-32b"
         agent_args = VLLMAgentArgs(
@@ -92,6 +101,7 @@ def main():
             api_key=args.vllm_api_key,
             temperature=args.vllm_temperature,
             max_tokens=args.vllm_max_tokens,
+            use_element_from_point=use_efp,
         )
 
     exp_args = ExpArgs(

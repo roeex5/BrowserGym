@@ -26,6 +26,10 @@ def build_system_prompt(action_set: AbstractActionSet) -> str:
 You are a web agent. You are given a screenshot of a browser and an accessibility tree.
 Your task is to complete the goal by taking one action at a time.
 
+The browser viewport resolution is 1000x1000. All (x, y) coordinates you output \
+must be in the range 0-999, where (0, 0) is the top-left corner and (999, 999) \
+is the bottom-right corner.
+
 # Available Actions
 
 {action_description}

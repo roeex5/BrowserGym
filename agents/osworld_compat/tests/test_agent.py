@@ -57,6 +57,33 @@ def test_parse_action_fallback_last_line(agent):
     assert agent._parse_action("thinking...\nmouse_click(100, 200)") == "mouse_click(100, 200)"
 
 
+def test_parse_action_from_json_block(agent):
+    """32B EVOCUA emits ```json {action, action_args} ``` — parser must handle it."""
+    response = (
+        'thinking...\n\n```json\n'
+        '{\n  "action": "mouse_click",\n  "action_args": {"x": [658.0], "y": [26.0]}\n}\n'
+        '```'
+    )
+    result = agent._parse_action(response)
+    assert result == "mouse_click(658.0, 26.0)"
+
+
+def test_parse_action_json_block_string_arg(agent):
+    """String args must be quoted in the output action string."""
+    response = '```json\n{"action": "keyboard_type", "action_args": {"text": ["hello"]}}\n```'
+    assert agent._parse_action(response) == 'keyboard_type("hello")'
+
+
+def test_parse_action_json_retrieve_format(agent):
+    """RETRIEVE completion JSON → send_msg_to_user with the retrieved answer."""
+    response = (
+        'The answer is order 180.\n\n```json\n'
+        '{"task_type": "RETRIEVE", "status": "SUCCESS", "retrieved_data": ["000000180"]}\n'
+        '```'
+    )
+    assert agent._parse_action(response) == 'send_msg_to_user("000000180")'
+
+
 def test_parse_action_noop_on_empty(agent):
     assert agent._parse_action("") == "noop()"
 

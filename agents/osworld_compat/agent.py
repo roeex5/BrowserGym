@@ -11,18 +11,26 @@ from browsergym.experiments import Agent
 from browsergym.experiments.agent import AgentInfo
 from browsergym.utils.obs import flatten_axtree_to_str
 
-from click_fix import mouse_click as fixed_mouse_click
+from click_fix import mouse_click as efp_mouse_click
+from click_fix import mouse_click_direct
 from prompts import build_system_prompt, build_user_message, build_user_message_openai
 
 logger = logging.getLogger(__name__)
 
 
-def _build_action_set() -> HighLevelActionSet:
-    """Coord-compatible action set using the elementFromPoint mouse_click fix."""
+def _build_action_set(use_element_from_point: bool = True) -> HighLevelActionSet:
+    """Coord-compatible action set with 0–999 → viewport coordinate translation.
+
+    Args:
+        use_element_from_point: If True (default), clicks via document.elementFromPoint
+            to bypass BrowserGym's deviceScaleFactor coordinate scaling bug.
+            If False, uses page.mouse.click directly (useful for comparison/debugging).
+    """
+    click_fn = efp_mouse_click if use_element_from_point else mouse_click_direct
     return HighLevelActionSet(
-        subsets=["nav", "tab", "infeas", "custom"],
+        subsets=["nav", "tab", "infeas", "chat", "custom"],
         custom_actions=[
-            fixed_mouse_click,
+            click_fn,
             bgym_functions.keyboard_type,
             bgym_functions.keyboard_press,
             bgym_functions.keyboard_down,
@@ -41,11 +49,10 @@ class OsworldCompatAgent(Agent):
     Subclass and implement `_call_llm` for a specific model backend.
     """
 
-    action_set = _build_action_set()
-
-    def __init__(self, model_name: str) -> None:
+    def __init__(self, model_name: str, use_element_from_point: bool = True) -> None:
         super().__init__()
         self.model_name = model_name
+        self.action_set = _build_action_set(use_element_from_point=use_element_from_point)
         self._history: list = []
         self._system_prompt = build_system_prompt(self.action_set)
 
@@ -77,13 +84,63 @@ class OsworldCompatAgent(Agent):
         return action, AgentInfo(extra_info={"response": response_text})
 
     def _parse_action(self, response: str) -> str:
+        # 1. Preferred: ```action ... ``` block (our native format)
         match = re.search(r"```(?:action)?\s*\n(.*?)\n```", response, re.DOTALL)
         if match:
-            # Take only the first line — multiaction=False requires a single action string
             first_line = match.group(1).strip().splitlines()[0].strip()
             return first_line if first_line else "noop()"
+
+        # 2. Fallback: ```json {"action": "...", "action_args": {...}} ``` block
+        #    EVOCUA-32B outputs this format when it ignores the ```action tag.
+        json_match = re.search(r"```(?:json)?\s*\n(\{.*?\})\s*\n```", response, re.DOTALL)
+        if json_match:
+            action = self._json_block_to_action(json_match.group(1))
+            if action:
+                return action
+
+        # 3. Last resort: last non-empty line of the response
         lines = [line.strip() for line in response.strip().splitlines() if line.strip()]
         return lines[-1] if lines else "noop()"
+
+    @staticmethod
+    def _json_block_to_action(json_str: str) -> str | None:
+        """Convert EVOCUA-style JSON action block to a BrowserGym action string.
+
+        Handles two formats:
+
+        1. Action format:
+           {"action": "mouse_click", "action_args": {"x": [658.0], "y": [26.0]}}
+           → "mouse_click(658.0, 26.0)"
+
+        2. RETRIEVE completion format (model reports answer directly):
+           {"task_type": "RETRIEVE", "status": "SUCCESS", "retrieved_data": ["180"]}
+           → 'send_msg_to_user("180")'
+        """
+        try:
+            import json as _json
+            obj = _json.loads(json_str)
+
+            # RETRIEVE / task completion format
+            if obj.get("task_type") == "RETRIEVE" and obj.get("status") == "SUCCESS":
+                data = obj.get("retrieved_data", [])
+                answer = ", ".join(str(x) for x in data) if data else ""
+                return f'send_msg_to_user("{answer}")'
+
+            # Standard action format
+            name = obj.get("action", "")
+            if not name:
+                return None
+            args = obj.get("action_args", {})
+            # Flatten single-element lists (model wraps scalars in lists)
+            flat = {k: (v[0] if isinstance(v, list) and len(v) == 1 else v)
+                    for k, v in args.items()}
+            # Build positional arg string in declaration order; string args get quotes
+            parts = []
+            for v in flat.values():
+                parts.append(f'"{v}"' if isinstance(v, str) else str(v))
+            return f"{name}({', '.join(parts)})"
+        except Exception:
+            return None
 
     def _call_llm(self, messages: list) -> str:
         raise NotImplementedError
@@ -92,8 +149,8 @@ class OsworldCompatAgent(Agent):
 class ClaudeOsworldAgent(OsworldCompatAgent):
     """OSWorld-compatible agent backed by the Anthropic Claude API."""
 
-    def __init__(self, model_name: str = "claude-sonnet-4-6") -> None:
-        super().__init__(model_name=model_name)
+    def __init__(self, model_name: str = "claude-sonnet-4-6", use_element_from_point: bool = True) -> None:
+        super().__init__(model_name=model_name, use_element_from_point=use_element_from_point)
         self._client = anthropic.Anthropic()
 
     def _call_llm(self, messages: list) -> str:
@@ -127,6 +184,7 @@ class VLLMOsworldAgent(OsworldCompatAgent):
         max_tokens: int = 32768,
         temperature: float = 0.0,
         top_p: float = 0.9,
+        use_element_from_point: bool = True,
     ) -> None:
         try:
             import openai as _openai
@@ -134,7 +192,7 @@ class VLLMOsworldAgent(OsworldCompatAgent):
             raise ImportError(
                 "VLLMOsworldAgent requires the openai package: pip install 'openai>=1.0.0'"
             ) from e
-        super().__init__(model_name=model_name)
+        super().__init__(model_name=model_name, use_element_from_point=use_element_from_point)
         self._client = _openai.OpenAI(
             base_url=base_url or os.environ.get("OPENAI_BASE_URL", "http://localhost:8000/v1"),
             api_key=api_key or os.environ.get("OPENAI_API_KEY", "none"),
