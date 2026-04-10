@@ -3,8 +3,7 @@
 import argparse
 import dataclasses
 
-from browsergym.experiments import EnvArgs, ExpArgs, get_exp_result
-from browsergym.experiments.agent import AbstractAgentArgs
+from browsergym.experiments import AbstractAgentArgs, EnvArgs, ExpArgs, get_exp_result
 
 from agent import ClaudeOsworldAgent
 
