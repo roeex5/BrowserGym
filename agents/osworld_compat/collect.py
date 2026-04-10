@@ -140,25 +140,32 @@ def extract_trajectory_from_exp_dir(
 
     for pkl_path in pkl_files:
         step_idx_raw = _parse_step_index(pkl_path)
-        if step_idx_raw == 0:
-            continue  # initial observation — no agent action yet
 
         with gzip.open(pkl_path, "rb") as f:
             step_data = pickle.load(f)
 
-        # Support both dict (tests) and StepInfo dataclass (real BrowserGym)
+        # Support both dict (tests) and StepInfo dataclass (real BrowserGym).
+        # Step files are 0-indexed: step_0.pkl.gz is the first agent action.
+        # Skip terminal steps that have no agent action (action is None).
         if isinstance(step_data, dict):
+            if step_data.get("action") is None:
+                continue
             extra = step_data.get("agent_info", {}).get("extra_info", {})
             action = step_data.get("action", "")
             action_error = step_data.get("action_exec_result", "")
         else:
-            # BrowserGym StepInfo dataclass
-            extra = step_data.agent_info.extra_info if step_data.agent_info else {}
-            action = step_data.action or ""
-            action_error = step_data.action_exec_result or ""
+            # BrowserGym StepInfo dataclass:
+            # - agent_info is an AgentInfo object (use .extra_info attribute)
+            # - action_error is in obs['last_action_error'] (reflects previous step's error)
+            if step_data.action is None:
+                continue
+            ai = step_data.agent_info
+            extra = ai.extra_info if hasattr(ai, "extra_info") else {}
+            action = step_data.action
+            action_error = (step_data.obs or {}).get("last_action_error", "") or ""
 
         steps.append(BrowserGymStep(
-            step_idx=step_idx_raw - 1,  # 0-indexed
+            step_idx=step_idx_raw,
             messages=extra.get("messages", []),
             response=extra.get("response", ""),
             action=action,
