@@ -74,12 +74,16 @@ class BrowserGymPolicy:
         base64-encoded image_url content blocks stored in step.messages.
         """
         try:
+            from qwen_vl_utils import process_vision_info
+        except ImportError:
             try:
-                from qwen_vl_utils import process_vision_info
-            except ImportError:
                 from mm_agents.utils.qwen_vl_utils import process_vision_info  # type: ignore
+            except ImportError:
+                process_vision_info = None  # type: ignore
+
+        if process_vision_info is not None:
             image_inputs, _ = process_vision_info(messages)
-        except (ImportError, Exception):
+        else:
             image_inputs = None
 
         text = self.processor.apply_chat_template(
@@ -187,7 +191,10 @@ class BrowserGymPolicy:
 
     def load_lora(self, path: str) -> None:
         from peft import PeftModel
-        base = getattr(self.model, "base_model", self.model)
-        base = getattr(base, "model", base)
-        self.model = PeftModel.from_pretrained(base, path)
+        if hasattr(self.model, "base_model"):
+            raw_base = self.model.base_model.model
+        else:
+            raw_base = self.model
+        self.model = PeftModel.from_pretrained(raw_base, path)
+        self.model.enable_input_require_grads()
         logger.info(f"LoRA checkpoint loaded ← {path}")
