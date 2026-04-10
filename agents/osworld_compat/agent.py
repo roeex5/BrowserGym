@@ -5,7 +5,6 @@ import os
 import re
 
 import anthropic
-import openai
 from browsergym.core.action import functions as bgym_functions
 from browsergym.core.action.highlevel import HighLevelActionSet
 from browsergym.experiments import Agent
@@ -129,8 +128,14 @@ class VLLMOsworldAgent(OsworldCompatAgent):
         temperature: float = 0.0,
         top_p: float = 0.9,
     ) -> None:
+        try:
+            import openai as _openai
+        except ImportError as e:
+            raise ImportError(
+                "VLLMOsworldAgent requires the openai package: pip install 'openai>=1.0.0'"
+            ) from e
         super().__init__(model_name=model_name)
-        self._client = openai.OpenAI(
+        self._client = _openai.OpenAI(
             base_url=base_url or os.environ.get("OPENAI_BASE_URL", "http://localhost:8000/v1"),
             api_key=api_key or os.environ.get("OPENAI_API_KEY", "none"),
         )
@@ -148,7 +153,7 @@ class VLLMOsworldAgent(OsworldCompatAgent):
         response = self._client.chat.completions.create(
             model=self.model_name,
             messages=full_messages,
-            max_tokens=self._max_tokens,
+            max_tokens=self._max_tokens,  # vLLM uses max_tokens; openai>=1.35 prefers max_completion_tokens
             temperature=self._temperature,
             top_p=self._top_p,
         )
