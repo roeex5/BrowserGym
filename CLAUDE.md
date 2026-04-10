@@ -6,17 +6,29 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 This is a Python mono-repo managed with `uv`. Each sub-package under `browsergym/` has its own `pyproject.toml`.
 
-```bash
-# Install everything (all sub-packages + dev deps)
-pip install -e "browsergym/core[dev]"
-pip install -e browsergym/experiments
-pip install -e browsergym/webarena_verified
-# Or install the meta-package (all benchmarks)
-pip install -e .
+**REQUIRED: Create and activate a virtual environment before installing anything.**
 
-# Playwright (required after any install)
+```bash
+# 0. Install uv if not present
+curl -LsSf https://astral.sh/uv/install.sh | sh
+# Reload shell or: export PATH="$HOME/.local/bin:$PATH"
+
+# 1. Create venv (run once, from repo root)
+uv venv .venv --python 3.12
+
+# 2. Activate (every new shell session)
+source .venv/bin/activate
+
+# 3. Install sub-packages
+uv pip install -e browsergym/core -e browsergym/experiments -e browsergym/webarena_verified
+# Or install the meta-package (all benchmarks)
+uv pip install -e .
+
+# 4. Playwright (required after any install)
 playwright install chromium
 ```
+
+> Never run `pip install` or `uv pip install` outside the activated venv — it will modify the system Python.
 
 ## Common Commands
 
