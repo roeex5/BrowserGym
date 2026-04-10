@@ -82,3 +82,20 @@ def test_reset_clears_history(agent):
     agent._history = [{"role": "user", "content": "something"}]
     agent.reset()
     assert agent._history == []
+
+
+def test_build_user_message_hook_is_called(agent):
+    """get_action must call self._build_user_message, not build_user_message directly."""
+    obs = {
+        "screenshot": np.zeros((768, 1024, 3), dtype=np.uint8),
+        "axtree_txt": "[button] Submit",
+        "goal": "Click submit",
+        "last_action": "",
+        "last_action_error": "",
+    }
+    called = []
+    original = agent._build_user_message
+    agent._build_user_message = lambda o: called.append(o) or original(o)
+    with patch.object(agent, "_call_llm", return_value="```action\nmouse_click(1,1)\n```"):
+        agent.get_action(obs)
+    assert len(called) == 1

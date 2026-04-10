@@ -60,8 +60,11 @@ class OsworldCompatAgent(Agent):
             "last_action_error": obs.get("last_action_error", ""),
         }
 
+    def _build_user_message(self, obs: dict) -> list[dict]:
+        return build_user_message(obs)
+
     def get_action(self, obs: dict) -> tuple[str, AgentInfo]:
-        user_content = build_user_message(obs)
+        user_content = self._build_user_message(obs)
         messages = list(self._history) + [{"role": "user", "content": user_content}]
 
         response_text = self._call_llm(messages)
