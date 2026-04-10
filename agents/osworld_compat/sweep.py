@@ -160,7 +160,12 @@ def run_pass(
 
     futures_map = {}
     with ProcessPoolExecutor(max_workers=n_workers) as pool:
-        for task_name in task_names:
+        for i, task_name in enumerate(task_names):
+            if i > 0 and i < n_workers:
+                # Stagger initial submissions to avoid thundering herd on vLLM:
+                # all workers would otherwise complete browser setup simultaneously
+                # and fire their first LLM request at exactly the same moment.
+                time.sleep(8)
             fut = pool.submit(
                 _run_one_episode,
                 task_name, temperature, base_url, model_name, results_dir, max_steps,
