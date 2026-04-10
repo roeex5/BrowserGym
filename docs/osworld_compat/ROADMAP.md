@@ -21,9 +21,18 @@ transfer bidirectionally.
   - Both translate EVOCUA-style 0-999 model coordinates to actual viewport pixels at click-time via `window.innerWidth/innerHeight`
 - `prompts.py`: system prompt documents the 0-999 coordinate space; `build_user_message_openai()` for vLLM/OpenAI format with Qwen3-VL `smart_resize`
 - `_parse_action`: handles three formats — native `` ```action `` block, EVOCUA `` ```json `` block (`{action, action_args}`), RETRIEVE completion JSON
-- CLI runner (`run.py`) with `--backend {claude,vllm}` and `--no_efp` flag
-- Full test suite: 36 tests, all passing
-- Smoke tested end-to-end: openended task + webarena_verified task (full loop, reward scored)
+- `EVOCUAOsworldAgent` (commit `5c92cd6`): native S2 prompt (`<tool_call>` XML), screenshot-only (no AXTree), MUTATE JSON termination format
+  - `--backend evocua` in CLI runner
+  - `terminate(success)` → `send_msg_to_user('{"task_type": "mutate", "status": "SUCCESS", ...}')` for AgentResponseEvaluator compatibility
+- CLI runner (`run.py`) with `--backend {claude,vllm,evocua}` and `--no_efp` flag
+- Full test suite: 46 tests, all passing
+- **End-to-end validated with EvoCUA-32B on GPU:**
+  - Task: `webarena_verified.196.516.2` ("Add product to wishlist")
+  - Agent clicks "Add to Wish List" at (628, 922) — correct element, one step
+  - AgentResponseEvaluator: PASS | NetworkEventEvaluator: PASS
+  - **cum_reward: 1.0** — Phase 1 complete ✓
+- Discovered + fixed bug in `webarena_verified` package: `parse_har_content` ignored `params`
+  format in Playwright traces (used when POST data submitted via JavaScript `element.click()`)
 - Storage symlinks:
   - `benchmark_results/` → `/mnt/data/roee/benchmark_results/browsergym`
   - `train_runs/` → `/mnt/data/roee/train_runs/browsergym`
