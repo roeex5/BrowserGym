@@ -251,3 +251,12 @@ def test_agent_args_make_agent():
     assert isinstance(agent, MolmoWebAgent)
     assert agent.model_name == "allenai/MolmoWeb-8B"
     assert agent._temperature == 0.7
+
+
+def test_screenshot_to_b64_produces_valid_png():
+    import base64
+    from molmoweb_agent import _screenshot_to_b64
+    screenshot = np.zeros((100, 100, 3), dtype=np.uint8)
+    b64 = _screenshot_to_b64(screenshot)
+    decoded = base64.b64decode(b64)
+    assert decoded[:8] == b'\x89PNG\r\n\x1a\n'  # PNG magic bytes

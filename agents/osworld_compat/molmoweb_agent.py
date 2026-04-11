@@ -167,8 +167,8 @@ class MolmoWebAgent(Agent):
             step_str = action_obj.get("name", "unknown")
             if "x" in action_obj and "y" in action_obj:
                 step_str += f"(x={float(action_obj['x']):.1f}, y={float(action_obj['y']):.1f})"
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("molmoweb_act: failed to parse model response as JSON: %r", e)
 
         self._past_actions.append(
             {
