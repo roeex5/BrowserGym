@@ -6,6 +6,7 @@ import dataclasses
 from browsergym.experiments import AbstractAgentArgs, EnvArgs, ExpArgs, get_exp_result
 
 from agent import ClaudeOsworldAgent, VLLMOsworldAgent, EVOCUAOsworldAgent
+from molmoweb_agent import MolmoWebAgentArgs
 
 
 @dataclasses.dataclass
@@ -78,7 +79,7 @@ def parse_args():
     parser.add_argument(
         "--backend",
         type=str,
-        choices=["claude", "vllm", "evocua"],
+        choices=["claude", "vllm", "evocua", "molmoweb"],
         default="claude",
         help="Inference backend: 'claude' (Anthropic API), 'vllm' (OpenAI-compat), or 'evocua' (EVOCUA S2 native prompt)",
     )
@@ -125,6 +126,16 @@ def main():
             temperature=args.vllm_temperature,
             max_tokens=args.vllm_max_tokens,
             use_element_from_point=use_efp,
+        )
+    elif args.backend == "molmoweb":
+        model_name = args.model_name or "allenai/MolmoWeb-8B"
+        agent_args = MolmoWebAgentArgs(
+            model_name=model_name,
+            base_url=args.vllm_base_url,
+            api_key=args.vllm_api_key,
+            temperature=0.7,
+            top_p=0.8,
+            max_tokens=1024,
         )
     else:  # vllm
         model_name = args.model_name or "evocua-32b"
