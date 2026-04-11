@@ -255,6 +255,59 @@ def test_evocua_parse_scroll_no_coordinate(evocua_agent):
     assert evocua_agent._parse_action(response) == "scroll_at(500, 500, 0, 50000)"
 
 
+def test_evocua_terminate_retrieved_data_in_args(evocua_agent):
+    """terminate with retrieved_data in tool_call args → use it directly, not prose."""
+    tc_json = _json.dumps({
+        "name": "computer_use",
+        "arguments": {"action": "terminate", "status": "success",
+                      "retrieved_data": [{"status": "Canceled", "arrival_date": None}]}
+    })
+    # Model emits stray </think> and Action: line before tool_call — should be ignored
+    response = (
+        'The order is canceled.\n</think>\n\n'
+        'Action: Task completed.\n'
+        f'<tool_call>\n{tc_json}\n</tool_call>'
+    )
+    action = evocua_agent._parse_action(response)
+    assert action.startswith("send_msg_to_user(")
+    msg = eval(action[len("send_msg_to_user("):-1])
+    parsed = _json.loads(msg)
+    assert parsed["task_type"] == "RETRIEVE"
+    assert parsed["status"] == "SUCCESS"
+    assert parsed["retrieved_data"] == [{"status": "Canceled", "arrival_date": None}]
+
+
+def test_evocua_terminate_retrieved_data_none_in_args(evocua_agent):
+    """terminate with retrieved_data=null in args → MUTATE format."""
+    tc_json = _json.dumps({
+        "name": "computer_use",
+        "arguments": {"action": "terminate", "status": "success", "retrieved_data": None}
+    })
+    response = f"<think>done</think>\n<tool_call>\n{tc_json}\n</tool_call>"
+    action = evocua_agent._parse_action(response)
+    msg = eval(action[len("send_msg_to_user("):-1])
+    parsed = _json.loads(msg)
+    assert parsed["task_type"] == "MUTATE"
+    assert parsed["retrieved_data"] is None
+
+
+def test_evocua_terminate_stray_close_think_stripped(evocua_agent):
+    """Stray </think> and Action: line before <tool_call> must be stripped from prose answer."""
+    tc_json = _json.dumps({"name": "computer_use", "arguments": {"action": "terminate", "status": "success"}})
+    response = (
+        '<think>reasoning</think>\n'
+        'The answer is $42.\n</think>\n'
+        'Action: Return the answer.\n'
+        f'<tool_call>\n{tc_json}\n</tool_call>'
+    )
+    action = evocua_agent._parse_action(response)
+    msg = eval(action[len("send_msg_to_user("):-1])
+    parsed = _json.loads(msg)
+    assert parsed["task_type"] == "RETRIEVE"
+    # Stray </think> and Action: line must not appear in retrieved_data
+    assert parsed["retrieved_data"] == ["The answer is $42."]
+
+
 def test_evocua_terminate_success_no_prose_outputs_mutate_json(evocua_agent):
     """terminate(success) with no prose before <tool_call> → MUTATE format (no answer to report)."""
     # Bare tool_call with no preceding prose (e.g. only <think> blocks, which are stripped)

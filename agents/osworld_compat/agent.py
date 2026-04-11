@@ -300,16 +300,32 @@ class EVOCUAOsworldAgent(VLLMOsworldAgent):
             elif action == "terminate":
                 status = args.get("status", "success")
                 if status == "success":
-                    # Extract the model's answer from prose text before <tool_call>.
-                    # Remove <think>...</think> reasoning blocks first so only the
-                    # final answer text (if any) remains before the tool call tag.
-                    clean = _re.sub(r"<think>.*?</think>", "", response, flags=_re.DOTALL).strip()
+                    # Priority 1: model put retrieved_data directly in the tool_call args.
+                    # This is the cleanest signal — use it verbatim when present.
+                    if "retrieved_data" in args:
+                        retrieved = args["retrieved_data"]
+                        task_type = "RETRIEVE" if retrieved is not None else "MUTATE"
+                        final_json = _json.dumps({
+                            "task_type": task_type,
+                            "status": "SUCCESS",
+                            "retrieved_data": retrieved,
+                        })
+                        return f'send_msg_to_user({repr(final_json)})'
+
+                    # Priority 2: extract answer from prose text before <tool_call>.
+                    # Strip ALL <think>...</think> blocks (greedy inner match handles
+                    # multiple close tags), then take whatever non-empty text remains
+                    # before the <tool_call> tag.
+                    clean = _re.sub(r"<think>.*?</think>", "", response, flags=_re.DOTALL)
+                    # Also strip any stray closing </think> tags not matched above.
+                    clean = _re.sub(r"</think>", "", clean).strip()
+                    # Strip the "Action: ..." sentence the model always prepends.
+                    clean = _re.sub(r"^Action:.*$", "", clean, flags=_re.MULTILINE).strip()
                     tool_call_idx = clean.find("<tool_call>")
                     answer_text = clean[:tool_call_idx].strip() if tool_call_idx > 0 else ""
 
                     if answer_text:
                         # RETRIEVE task: model stated the answer in prose before terminating.
-                        # AgentResponseEvaluator checks retrieved_data against expected answer.
                         final_json = _json.dumps({
                             "task_type": "RETRIEVE",
                             "status": "SUCCESS",
