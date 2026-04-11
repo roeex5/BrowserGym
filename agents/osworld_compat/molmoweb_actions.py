@@ -48,9 +48,14 @@ def molmoweb_act(action_json_str: str):
         "f5": "F5",
     }
 
-    try:
-        obj = _json.loads(action_json_str)
-    except Exception:
+    obj = None
+    for attempt in (action_json_str, '{"thought": "' + action_json_str):
+        try:
+            obj = _json.loads(attempt)
+            break
+        except Exception:
+            continue
+    if obj is None:
         report_infeasible_instructions(
             f"molmoweb_act: could not parse JSON: {action_json_str[:200]}"
         )
