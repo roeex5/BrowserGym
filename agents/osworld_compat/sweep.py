@@ -58,6 +58,25 @@ def _load_shopping_task_ids() -> list[str]:
 
 SHOPPING_TASK_IDS: list[str] = _load_shopping_task_ids()
 
+# ---------------------------------------------------------------------------
+# MolmoWeb probe task list (12 webarena_verified shopping tasks)
+# ---------------------------------------------------------------------------
+
+MOLMOWEB_PROBE_TASKS = [
+    "webarena_verified.666.384.2",
+    "webarena_verified.666.385.2",
+    "webarena_verified.1356.387.2",
+    "webarena_verified.1355.386.2",
+    "webarena_verified.134.313.2",
+    "webarena_verified.159.124.2",
+    "webarena_verified.370.226.2",
+    "webarena_verified.370.227.2",
+    "webarena_verified.193.96.2",
+    "webarena_verified.197.49.2",
+    "webarena_verified.155.150.2",
+    "webarena_verified.162.141.2",
+]
+
 
 # ---------------------------------------------------------------------------
 # Worker function (runs in a subprocess — must be top-level for pickling)
@@ -138,6 +157,139 @@ def _run_one_episode(
 
 
 # ---------------------------------------------------------------------------
+# MolmoWeb worker function (runs in a subprocess — top-level for pickling)
+# ---------------------------------------------------------------------------
+
+def _run_one_episode_molmoweb(
+    task_name: str,
+    base_url: str,
+    model_name: str,
+    results_dir: str,
+    max_steps: int,
+) -> dict:
+    """Run a single BrowserGym episode with MolmoWebAgent. Executed in a worker process."""
+    import sys, time
+    from pathlib import Path
+
+    _script_dir = str(Path(__file__).parent.resolve())
+    if _script_dir not in sys.path:
+        sys.path.insert(0, _script_dir)
+
+    from browsergym.experiments import EnvArgs, ExpArgs, get_exp_result
+    from molmoweb_agent import MolmoWebAgentArgs
+
+    agent_args = MolmoWebAgentArgs(
+        model_name=model_name,
+        base_url=base_url,
+        api_key="none",
+    )
+    env_args = EnvArgs(
+        task_name=task_name,
+        task_seed=42,
+        max_steps=max_steps,
+        headless=True,
+    )
+    exp_args = ExpArgs(env_args=env_args, agent_args=agent_args)
+    exp_args.prepare(results_dir)
+
+    t0 = time.time()
+    reward, n_steps, error = 0.0, 0, None
+
+    _RETRYABLE = ("connectionerror", "apiconnection", "connection reset",
+                  "connection refused", "remotedisconnected", "500")
+
+    for attempt in range(3):
+        try:
+            exp_args.run()
+            result = get_exp_result(exp_args.exp_dir)
+            record = result.get_exp_record()
+            reward = float(record.get("cum_reward", 0.0))
+            n_steps = int(record.get("n_steps", 0))
+            error = None
+            break
+        except Exception as exc:
+            exc_str = str(exc)
+            exc_type = type(exc).__name__
+            is_retryable = any(
+                kw in exc_str.lower() or kw in exc_type.lower()
+                for kw in _RETRYABLE
+            )
+            if is_retryable and attempt < 2:
+                time.sleep(10 * (attempt + 1))
+                continue
+            error = exc_str[:120]
+            break
+
+    return {
+        "task_name": task_name,
+        "reward": reward,
+        "n_steps": n_steps,
+        "duration_s": round(time.time() - t0, 1),
+        "error": error,
+    }
+
+
+# ---------------------------------------------------------------------------
+# MolmoWeb probe sweep
+# ---------------------------------------------------------------------------
+
+def run_molmoweb_probe(
+    base_url: str = "http://localhost:8100/v1",
+    model_name: str = "allenai/MolmoWeb-8B",
+    max_steps: int = 15,
+    n_workers: int = 2,
+    results_dir: str = "./results/molmoweb_probe",
+) -> list[dict]:
+    """Run MolmoWeb against the 12-task probe set and print a summary."""
+    logger.info(
+        f"--- MolmoWeb probe | {len(MOLMOWEB_PROBE_TASKS)} tasks | {n_workers} workers ---"
+    )
+    logger.info(f"  base_url={base_url}  model={model_name}  max_steps={max_steps}")
+    t_start = time.time()
+    results = []
+
+    futures_map = {}
+    with ProcessPoolExecutor(max_workers=n_workers) as pool:
+        for i, task_name in enumerate(MOLMOWEB_PROBE_TASKS):
+            if i > 0 and i < n_workers:
+                time.sleep(8)
+            fut = pool.submit(
+                _run_one_episode_molmoweb,
+                task_name, base_url, model_name, results_dir, max_steps,
+            )
+            futures_map[fut] = task_name
+
+        for fut in as_completed(futures_map):
+            task_name = futures_map[fut]
+            try:
+                res = fut.result()
+            except Exception as exc:
+                res = {
+                    "task_name": task_name,
+                    "reward": 0.0,
+                    "n_steps": 0,
+                    "duration_s": 0.0,
+                    "error": str(exc)[:120],
+                }
+            results.append(res)
+            status = "✓" if res["reward"] > 0 else "✗"
+            logger.info(
+                f"  {status} {task_name} | reward={res['reward']:.1f} "
+                f"steps={res['n_steps']} time={res['duration_s']:.0f}s"
+                + (f" ERR={res['error']}" if res.get("error") else "")
+            )
+
+    elapsed = time.time() - t_start
+    n_success = sum(1 for r in results if r["reward"] > 0)
+    logger.info(
+        f"Probe complete in {elapsed/60:.1f} min | "
+        f"{n_success}/{len(results)} succeeded ({100*n_success/max(len(results),1):.0f}%) | "
+        f"avg {elapsed/max(len(results),1):.0f}s per task"
+    )
+    return results
+
+
+# ---------------------------------------------------------------------------
 # Parallel runner
 # ---------------------------------------------------------------------------
 
@@ -209,6 +361,9 @@ def run_pass(
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Temperature sweep for GRPO task calibration")
+    p.add_argument("sweep", nargs="?", default="temperature",
+                   choices=["temperature", "molmoweb_probe"],
+                   help="Which sweep to run (default: temperature)")
     p.add_argument("--n_tasks",   type=int, default=100, help="Tasks for pass 1")
     p.add_argument("--n_workers", type=int, default=2,   help="Parallel workers")
     p.add_argument("--base_url",  default="http://localhost:8100/v1")
@@ -220,6 +375,28 @@ def main() -> None:
     p.add_argument("--temperatures", default="0.1,0.3,0.5",
                    help="Comma-separated temperature schedule")
     args = p.parse_args()
+
+    if args.sweep == "molmoweb_probe":
+        # Use MolmoWeb-specific defaults unless the user explicitly overrides them
+        probe_base_url = args.base_url
+        probe_model = (
+            "allenai/MolmoWeb-8B"
+            if args.model_name == "meituan/EvoCUA-32B-20260105"  # still the default
+            else args.model_name
+        )
+        probe_results_dir = (
+            "./results/molmoweb_probe"
+            if args.results_dir == "./results"  # still the default
+            else args.results_dir
+        )
+        run_molmoweb_probe(
+            base_url=probe_base_url,
+            model_name=probe_model,
+            max_steps=args.max_steps,
+            n_workers=args.n_workers,
+            results_dir=probe_results_dir,
+        )
+        return
 
     temperatures = [float(t) for t in args.temperatures.split(",")]
     output_path = Path(args.output)
