@@ -127,10 +127,6 @@ def molmoweb_act(action_json_str: str):
 
     elif name in ("type", "keyboard_type"):
         page.keyboard.type(action.get("text", ""))
-        # MolmoWeb rarely follows a type action with an explicit keypress, so
-        # auto-submit by pressing Enter (covers search boxes, address bars, etc.)
-        page.keyboard.press("Enter")
-        _time.sleep(1)
 
     elif name in ("keypress", "keyboard_press"):
         key = action.get("key", "")
