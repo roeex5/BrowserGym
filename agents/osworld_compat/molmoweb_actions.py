@@ -127,6 +127,10 @@ def molmoweb_act(action_json_str: str):
 
     elif name in ("type", "keyboard_type"):
         page.keyboard.type(action.get("text", ""))
+        # MolmoWeb rarely follows a type action with an explicit keypress, so
+        # auto-submit by pressing Enter (covers search boxes, address bars, etc.)
+        page.keyboard.press("Enter")
+        _time.sleep(1)
 
     elif name in ("keypress", "keyboard_press"):
         key = action.get("key", "")
@@ -145,7 +149,16 @@ def molmoweb_act(action_json_str: str):
         )
 
     elif name == "send_msg_to_user":
-        send_message_to_user(action.get("msg", ""))
+        msg = action.get("msg", "")
+        # Guard against JSON-schema leakage: model sometimes outputs the full
+        # Pydantic schema dict (contains "$defs") instead of a plain answer.
+        # Treat that as a noop to avoid terminating the episode with a wrong answer.
+        if isinstance(msg, dict):
+            report_infeasible_instructions(
+                f"molmoweb_act: send_msg_to_user received a dict (likely schema leak): {str(msg)[:200]}"
+            )
+            return
+        send_message_to_user(str(msg))
 
     elif name == "report_infeasible":
         report_infeasible_instructions(
