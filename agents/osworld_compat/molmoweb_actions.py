@@ -24,6 +24,11 @@ def molmoweb_act(action_json_str: str):
     Examples:
         molmoweb_act('{"action": {"name": "click", "x": 50.0, "y": 30.0}}')
         molmoweb_act('{"action": {"name": "send_msg_to_user", "msg": "42"}}')
+
+    Runtime context (injected by BrowserGym's exec namespace, same as click_fix.py):
+        page: playwright.sync_api.Page
+        send_message_to_user: callable
+        report_infeasible_instructions: callable
     """
     import json as _json
     import time as _time
@@ -51,8 +56,13 @@ def molmoweb_act(action_json_str: str):
         )
         return
 
+    if not isinstance(obj, dict):
+        report_infeasible_instructions(
+            f"molmoweb_act: expected JSON object, got: {type(obj).__name__}"
+        )
+        return
     # Handle wrapper format: {"thought": "...", "action": {...}}
-    action = obj.get("action", obj) if isinstance(obj, dict) else obj
+    action = obj.get("action", obj)
     if not isinstance(action, dict):
         report_infeasible_instructions(
             f"molmoweb_act: unexpected action format: {action}"
@@ -78,6 +88,9 @@ def molmoweb_act(action_json_str: str):
     def _dy(pct, h):
         return float(pct) / 100.0 * h
 
+    # Uses page.mouse.click (not elementFromPoint) intentionally: MolmoWeb runs at
+    # 1280×720 with deviceScaleFactor=1, so BrowserGym's coordinate scaling bug
+    # does not apply. This mirrors MolmoWeb's own action_executor.py.
     if name in ("click", "dblclick", "mouse_click"):
         w, h = _dims()
         x = _cx(action.get("x", 0), w)
@@ -143,6 +156,8 @@ def molmoweb_act(action_json_str: str):
             page.go_back(timeout=30000)
         elif nav == "new_tab":
             page.context.new_page()
+        else:
+            report_infeasible_instructions(f"molmoweb_act: unsupported nav_type: {nav!r}")
 
     else:
         report_infeasible_instructions(f"molmoweb_act: unsupported action: {name!r}")
