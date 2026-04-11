@@ -40,6 +40,47 @@ def _build_action_set() -> HighLevelActionSet:
     )
 
 
+def _simplify_goal_schema(goal: str) -> str:
+    """Replace a verbose JSON schema block in the goal with a short concrete instruction.
+
+    Some benchmarks (e.g. webarena_verified) append a multi-hundred-line Pydantic
+    JSON schema after a '---' separator to describe the required response format.
+    MolmoWeb is an action/navigation model — it cannot follow complex schemas, but
+    it can follow a short, concrete example.
+
+    This function is benchmark-agnostic: it triggers only when the goal contains
+    the '---\\nFinal response format:' separator pattern.  Any benchmark that does
+    not use this pattern is returned unchanged.
+
+    For retrieve tasks (schema contains 'retrieved_data'):
+        Replaces with: {"task_type": "retrieve", "status": "SUCCESS", "retrieved_data": [...]}
+    For action tasks:
+        Replaces with: {"task_type": "action", "status": "SUCCESS"}
+    """
+    import re as _re
+
+    match = _re.search(r"\n-{3,}\nFinal response format:", goal)
+    if not match:
+        return goal
+
+    intent = goal[: match.start()].strip()
+    schema_section = goal[match.start() :]
+
+    if "retrieved_data" in schema_section:
+        hint = (
+            'When you have found the answer, call send_msg_to_user with a JSON string:\n'
+            '{"task_type": "retrieve", "status": "SUCCESS", "retrieved_data": [answer1, answer2, ...]}\n'
+            "Put each answer as a separate string element. Use a JSON array even for a single value."
+        )
+    else:
+        hint = (
+            'When done, call send_msg_to_user with:\n'
+            '{"task_type": "action", "status": "SUCCESS"}'
+        )
+
+    return f"{intent}\n\n{hint}"
+
+
 def _build_prompt(
     goal: str,
     past_actions: list[dict],
@@ -120,7 +161,7 @@ class MolmoWebAgent(Agent):
         titles = obs.get("open_pages_titles", [""])
         return {
             "screenshot": obs["screenshot"],
-            "goal": obs["goal"],
+            "goal": _simplify_goal_schema(obs["goal"]),
             "page_url": urls[page_index] if page_index < len(urls) else "",
             "page_title": titles[page_index] if page_index < len(titles) else "",
             "page_index": page_index,
