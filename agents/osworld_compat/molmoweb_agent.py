@@ -15,6 +15,7 @@ import io
 import json
 import logging
 import os
+import re
 
 import numpy as np
 from PIL import Image
@@ -233,6 +234,7 @@ class MolmoWebAgent(Agent):
             max_tokens=self._max_tokens,
             temperature=self._temperature,
             top_p=self._top_p,
+            stop=['"send_msg_to_user"'],
         )
         response_text = response.choices[0].message.content
 
@@ -265,6 +267,30 @@ class MolmoWebAgent(Agent):
                     response_text = json.dumps(pred)
         except Exception as e:
             logger.warning("molmoweb_act: failed to parse model response as JSON: %r", e)
+            # Salvage truncated send_msg: stop sequence fires before the closing braces,
+            # so JSON is incomplete but the thought field is already fully generated.
+            if '"send_msg_to_user"' in response_text:
+                thought_match = re.search(r'"thought"\s*:\s*"((?:[^"\\]|\\.)*)"', response_text)
+                if thought_match:
+                    extracted = (
+                        thought_match.group(1)
+                        .replace('\\"', '"')
+                        .replace('\\\\', '\\')
+                        .replace('\\n', '\n')
+                    )
+                    logger.info(
+                        "molmoweb_agent: salvaging send_msg from stop-truncated response, "
+                        "thought=%r", extracted[:120]
+                    )
+                    wrapped = _wrap_msg_for_schema(extracted, obs["goal"])
+                    msg = wrapped if wrapped is not None else extracted
+                    salvaged = {
+                        "thought": extracted,
+                        "action": {"name": "send_msg_to_user", "msg": msg},
+                    }
+                    response_text = json.dumps(salvaged)
+                    thought = extracted
+                    step_str = "send_msg_to_user"
 
         self._past_actions.append(
             {

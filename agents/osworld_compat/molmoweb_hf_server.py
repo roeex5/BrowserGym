@@ -24,12 +24,31 @@ from pydantic import BaseModel
 from typing import Any
 import uvicorn
 from PIL import Image
-from transformers import AutoModelForImageTextToText, AutoProcessor
+from transformers import (
+    AutoModelForImageTextToText,
+    AutoProcessor,
+    StoppingCriteria,
+    StoppingCriteriaList,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 app = FastAPI()
+
+
+class _StopOnStrings(StoppingCriteria):
+    """Halt generation when any of the given token-ID sequences appears at the end of the buffer."""
+
+    def __init__(self, stop_sequences: list[list[int]]):
+        self.stop_sequences = stop_sequences
+
+    def __call__(self, input_ids: torch.LongTensor, scores: torch.FloatTensor, **kwargs) -> bool:
+        for seq in self.stop_sequences:
+            n = len(seq)
+            if n <= input_ids.shape[-1] and input_ids[0, -n:].tolist() == seq:
+                return True
+        return False
 
 # Global model/processor (loaded at startup)
 _model = None
@@ -72,6 +91,7 @@ class ChatRequest(BaseModel):
     max_tokens: int = 1024
     temperature: float = 0.7
     top_p: float = 0.9
+    stop: list[str] | None = None
 
 
 @app.get("/v1/models")
@@ -145,6 +165,17 @@ def chat_completions(req: ChatRequest):
     inputs = {k: v.to(_model.device) for k, v in inputs.items()}
     input_len = inputs["input_ids"].shape[-1]
 
+    # Build stopping criteria from any requested stop sequences
+    stopping_criteria = None
+    if req.stop:
+        stop_seqs = []
+        for s in req.stop:
+            ids = _processor.tokenizer.encode(s, add_special_tokens=False)
+            if ids:
+                stop_seqs.append(ids)
+        if stop_seqs:
+            stopping_criteria = StoppingCriteriaList([_StopOnStrings(stop_seqs)])
+
     # Generate
     with torch.inference_mode():
         output_ids = _model.generate(
@@ -153,6 +184,7 @@ def chat_completions(req: ChatRequest):
             do_sample=(req.temperature > 0),
             temperature=req.temperature if req.temperature > 0 else None,
             top_p=req.top_p if req.temperature > 0 else None,
+            stopping_criteria=stopping_criteria,
         )
 
     # Decode only the new tokens
