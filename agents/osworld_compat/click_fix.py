@@ -41,7 +41,18 @@ def mouse_click(x: float, y: float, button: "Literal['left', 'middle', 'right']"
     dims = page.evaluate("() => [window.innerWidth, window.innerHeight]")
     px = x * dims[0] / 999
     py = y * dims[1] / 999
-    page.evaluate(f"document.elementFromPoint({px}, {py}).click()")
+    # JS .click() dispatches a click event but does NOT set keyboard focus.
+    # After clicking we also call .focus() on the nearest focusable ancestor so
+    # that subsequent keyboard_type() calls land in the right element.
+    page.evaluate(f"""
+        (function() {{
+            var el = document.elementFromPoint({px}, {py});
+            if (!el) return;
+            el.click();
+            var focusable = el.closest('input, textarea, select, [contenteditable]') || el;
+            if (focusable && focusable.focus) focusable.focus();
+        }})()
+    """)
 
 
 def mouse_click_direct(x: float, y: float, button: "Literal['left', 'middle', 'right']" = "left"):
