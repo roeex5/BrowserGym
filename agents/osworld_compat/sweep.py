@@ -219,46 +219,59 @@ def main() -> None:
     p.add_argument("--output",    default="../../train_runs/sweep_results.json")
     p.add_argument("--temperatures", default="0.1,0.3,0.5",
                    help="Comma-separated temperature schedule")
+    p.add_argument("--reverse", action="store_true",
+                   help="Reverse sweep: start at high T, advance tasks that FAIL "
+                        "(finds tasks with non-zero success rate at high T, then "
+                        "calibrates T_critical by finding where they fail).")
+    p.add_argument("--task_ids", default=None,
+                   help="Comma-separated list of full task IDs to run "
+                        "(e.g. webarena_verified.666.384.2,...). Skips random sampling.")
     args = p.parse_args()
 
     temperatures = [float(t) for t in args.temperatures.split(",")]
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Stratified sample: 1 task per intent template, then fill up to n_tasks
-    data_path = _res.files("webarena_verified") / "assets" / "dataset" / "webarena-verified.json"
-    with data_path.open() as f:
-        all_tasks_data = json.load(f)
+    if args.task_ids:
+        task_names = [t.strip() for t in args.task_ids.split(",")]
+    else:
+        # Stratified sample: 1 task per intent template, then fill up to n_tasks
+        data_path = _res.files("webarena_verified") / "assets" / "dataset" / "webarena-verified.json"
+        with data_path.open() as f:
+            all_tasks_data = json.load(f)
 
-    shopping_tasks_data = [
-        t for t in all_tasks_data
-        if set(t.get("sites", [])).issubset({"shopping", "shopping_admin"})
-    ]
+        shopping_tasks_data = [
+            t for t in all_tasks_data
+            if set(t.get("sites", [])).issubset({"shopping", "shopping_admin"})
+        ]
 
-    rng = random.Random(args.seed)
-    rng.shuffle(shopping_tasks_data)
+        rng = random.Random(args.seed)
+        rng.shuffle(shopping_tasks_data)
 
-    # One task per template first, then fill remaining slots
-    seen_templates: set[int] = set()
-    stratified: list[dict] = []
-    remaining: list[dict] = []
-    for t in shopping_tasks_data:
-        tid = t["intent_template_id"]
-        if tid not in seen_templates:
-            seen_templates.add(tid)
-            stratified.append(t)
-        else:
-            remaining.append(t)
+        # One task per template first, then fill remaining slots
+        seen_templates: set[int] = set()
+        stratified: list[dict] = []
+        remaining: list[dict] = []
+        for t in shopping_tasks_data:
+            tid = t["intent_template_id"]
+            if tid not in seen_templates:
+                seen_templates.add(tid)
+                stratified.append(t)
+            else:
+                remaining.append(t)
 
-    sampled_data = (stratified + remaining)[: args.n_tasks]
-    task_names = [
-        f"webarena_verified.{t['intent_template_id']}.{t['task_id']}.{t['revision']}"
-        for t in sampled_data
-    ]
+        sampled_data = (stratified + remaining)[: args.n_tasks]
+        task_names = [
+            f"webarena_verified.{t['intent_template_id']}.{t['task_id']}.{t['revision']}"
+            for t in sampled_data
+        ]
 
     logger.info(f"Shopping task pool: {len(SHOPPING_TASK_IDS)} tasks")
-    logger.info(f"Sampled: {len(task_names)} tasks across "
-                f"{len(set(t['intent_template_id'] for t in sampled_data))} intent templates")
+    if args.task_ids:
+        logger.info(f"Explicit task list: {len(task_names)} tasks")
+    else:
+        logger.info(f"Sampled: {len(task_names)} tasks across "
+                    f"{len(set(t['intent_template_id'] for t in sampled_data))} intent templates")
     logger.info(f"Temperature schedule: {temperatures}")
     logger.info(f"Workers: {args.n_workers}")
 
@@ -267,8 +280,14 @@ def main() -> None:
 
     t_total_start = time.time()
 
+    # In reverse mode, run temperatures from high to low; advance tasks that FAIL.
+    # This finds tasks the model can do at high T but fails at lower T (T_critical).
+    temp_schedule = list(reversed(temperatures)) if args.reverse else list(temperatures)
+    if args.reverse:
+        logger.info(f"Reverse sweep: temperatures {temp_schedule} (high→low, advancing failures)")
+
     current_tasks = list(task_names)  # starts as all tasks
-    for i, temp in enumerate(temperatures):
+    for i, temp in enumerate(temp_schedule):
         if not current_tasks:
             logger.info(f"No tasks left for T={temp} — stopping early.")
             break
@@ -292,11 +311,19 @@ def main() -> None:
                 "duration_s": res["duration_s"],
             }
 
-        # Next pass: only tasks that succeeded this pass
-        current_tasks = [
-            r["task_name"] for r in pass_results if r["reward"] > 0
-        ]
-        logger.info(f"Tasks advancing to next pass: {len(current_tasks)}")
+        if args.reverse:
+            # Advance tasks that SUCCEEDED (found non-zero success rate); next pass
+            # at lower T will reveal T_critical (where the task first fails).
+            current_tasks = [
+                r["task_name"] for r in pass_results if r["reward"] > 0
+            ]
+            logger.info(f"Tasks with success at T={temp} (advancing to lower T): {len(current_tasks)}")
+        else:
+            # Standard: advance tasks that succeeded this pass (higher T next)
+            current_tasks = [
+                r["task_name"] for r in pass_results if r["reward"] > 0
+            ]
+            logger.info(f"Tasks advancing to next pass: {len(current_tasks)}")
 
         # Save intermediate results after each pass
         _save_results(by_task, temperatures, output_path, time.time() - t_total_start)
