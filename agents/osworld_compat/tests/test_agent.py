@@ -246,22 +246,41 @@ def test_evocua_parse_key(evocua_agent):
 
 def test_evocua_parse_scroll(evocua_agent):
     response = _tool_call("scroll", coordinate=[500, 300], pixels=200)
-    assert evocua_agent._parse_action(response) == "scroll_at(500, 300, 0, -200)"
+    assert evocua_agent._parse_action(response) == "scroll_at(500, 300, 0, -20000)"
 
 
-def test_evocua_terminate_success_outputs_mutate_json(evocua_agent):
-    """terminate(success) must produce valid JSON matching AgentResponseEvaluator format."""
-    response = _tool_call("terminate", status="success")
+def test_evocua_parse_scroll_no_coordinate(evocua_agent):
+    """Model sometimes omits coordinate on scroll — must fall back to viewport centre."""
+    response = _tool_call("scroll", pixels=-500)
+    assert evocua_agent._parse_action(response) == "scroll_at(500, 500, 0, 50000)"
+
+
+def test_evocua_terminate_success_no_prose_outputs_mutate_json(evocua_agent):
+    """terminate(success) with no prose before <tool_call> → MUTATE format (no answer to report)."""
+    # Bare tool_call with no preceding prose (e.g. only <think> blocks, which are stripped)
+    tc_json = _json.dumps({"name": "computer_use", "arguments": {"action": "terminate", "status": "success"}})
+    response = f"<think>done</think>\n<tool_call>\n{tc_json}\n</tool_call>"
     action = evocua_agent._parse_action(response)
-    # Must be a send_msg_to_user call
     assert action.startswith("send_msg_to_user(")
-    # Extract the JSON string from the action
-    inner = action[len("send_msg_to_user("):-1]
-    # The inner value is a repr'd Python string, eval it
-    msg = eval(inner)
+    msg = eval(action[len("send_msg_to_user("):-1])
     parsed = _json.loads(msg)
-    assert parsed["task_type"] == "mutate"
+    assert parsed["task_type"] == "MUTATE"
     assert parsed["status"] == "SUCCESS"
+    assert parsed["retrieved_data"] is None
+
+
+def test_evocua_terminate_success_with_prose_outputs_retrieve_json(evocua_agent):
+    """terminate(success) with prose answer → RETRIEVE format with retrieved_data list."""
+    tc_json = _json.dumps({"name": "computer_use", "arguments": {"action": "terminate", "status": "success"}})
+    answer = "The total cost of the latest order is $754.99."
+    response = f"<think>I looked at the orders page.</think>\n{answer}\n<tool_call>\n{tc_json}\n</tool_call>"
+    action = evocua_agent._parse_action(response)
+    assert action.startswith("send_msg_to_user(")
+    msg = eval(action[len("send_msg_to_user("):-1])
+    parsed = _json.loads(msg)
+    assert parsed["task_type"] == "RETRIEVE"
+    assert parsed["status"] == "SUCCESS"
+    assert parsed["retrieved_data"] == [answer]
 
 
 def test_evocua_terminate_failure_reports_infeasible(evocua_agent):
@@ -273,6 +292,30 @@ def test_evocua_uses_s2_system_prompt(evocua_agent):
     """EVOCUAOsworldAgent must use the native S2 tool_call system prompt."""
     assert "<tool_call>" in evocua_agent._system_prompt
     assert "computer_use" in evocua_agent._system_prompt
+
+
+def test_evocua_system_prompt_matches_osworld_structure(evocua_agent):
+    """System prompt must use json.dumps tools_def (OSWorld exact format), full action list."""
+    import json as _json
+    prompt = evocua_agent._system_prompt
+    # Must use json.dumps format (not hand-crafted XML with <tool> tags)
+    assert "<tool>" not in prompt, "Prompt uses old hand-crafted XML — should use json.dumps"
+    # Full OSWorld action list must be present
+    for action in ["mouse_move", "triple_click", "wait", "key_down", "key_up", "left_click_drag"]:
+        assert action in prompt, f"Missing OSWorld action: {action}"
+    # Must have the desktop→web adaptation
+    assert "web browser" in prompt
+    assert "desktop GUI" not in prompt
+
+
+def test_evocua_parse_scroll_magnitude(evocua_agent):
+    """Scroll pixels must be scaled by 100: pyautogui clicks → CSS pixels."""
+    import json as _json
+    tc = _json.dumps({"name": "computer_use", "arguments": {"action": "scroll", "coordinate": [500, 400], "pixels": -3.0}})
+    response = f"Action: scroll.\n<tool_call>\n{tc}\n</tool_call>"
+    action = evocua_agent._parse_action(response)
+    # pixels=-3 → dy = 3*100 = 300 (scroll down 300 CSS px)
+    assert action == "scroll_at(500, 400, 0, 300.0)"
 
 
 def test_evocua_user_message_no_axtree(evocua_agent):

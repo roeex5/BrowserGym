@@ -89,11 +89,79 @@ def _qwen_smart_resize(
     return height, width
 
 
-_EVOCUA_S2_TOOLS_XML = """\
-<tool>
-{"type": "function", "function": {"name": "computer_use", "description": "Use a mouse and keyboard to interact with a computer, and take screenshots.\\n* This is a web browser. All coordinates are in the range 0-999, where (0,0) is the top-left and (999,999) is the bottom-right.\\n* The screen\\'s resolution is 1000x1000.", "parameters": {"properties": {"action": {"description": "* `left_click`: Click the left mouse button at a specified (x, y) coordinate.\\n* `right_click`: Click the right mouse button at a specified (x, y) coordinate.\\n* `double_click`: Double-click the left mouse button at a specified (x, y) coordinate.\\n* `scroll`: Scroll the mouse wheel at a specified (x, y) coordinate. Use `pixels` for scroll amount (positive=down, negative=up).\\n* `type`: Type a string of text on the keyboard.\\n* `key`: Press a key or key combination (e.g. \\'Return\\', \\'ctrl+l\\').\\n* `terminate`: Terminate the task. Use status=\\'success\\' when done, \\'failure\\' if infeasible.", "enum": ["left_click", "right_click", "double_click", "scroll", "type", "key", "terminate"], "type": "string"}, "coordinate": {"description": "Required for mouse actions. [x, y] in 0-999 range.", "type": "array"}, "pixels": {"description": "Scroll amount in pixels. Positive=down, negative=up.", "type": "number"}, "text": {"description": "Required for `type` action.", "type": "string"}, "keys": {"description": "Required for `key` action.", "type": "array"}, "status": {"description": "Required for `terminate`.", "enum": ["success", "failure"], "type": "string"}}, "required": ["action"], "type": "object"}}}
-</tool>"""
+import json as _json
 
+# ---------------------------------------------------------------------------
+# EVOCUA S2 system prompt — mirrors OSWorld's exact structure.
+# Only change from the OSWorld original: "desktop GUI" → "web browser" in the
+# description, since we're running in a browser context not a desktop OS.
+# The full action set (including mouse_move, triple_click, wait, key_down/up)
+# is preserved so the model sees the same token distribution it was trained on.
+# ---------------------------------------------------------------------------
+
+_EVOCUA_S2_ACTION_DESCRIPTION = """\
+* `key`: Performs key down presses on the arguments passed in order, then performs key releases in reverse order.
+* `key_down`: Press and HOLD the specified key(s) down in order (no release). Use this for stateful holds like holding Shift while clicking.
+* `key_up`: Release the specified key(s) in reverse order.
+* `type`: Type a string of text on the keyboard.
+* `mouse_move`: Move the cursor to a specified (x, y) pixel coordinate on the screen.
+* `left_click`: Click the left mouse button at a specified (x, y) pixel coordinate on the screen.
+* `left_click_drag`: Click and drag the cursor to a specified (x, y) pixel coordinate on the screen.
+* `right_click`: Click the right mouse button at a specified (x, y) pixel coordinate on the screen.
+* `middle_click`: Click the middle mouse button at a specified (x, y) pixel coordinate on the screen.
+* `double_click`: Double-click the left mouse button at a specified (x, y) pixel coordinate on the screen.
+* `triple_click`: Triple-click the left mouse button at a specified (x, y) pixel coordinate on the screen.
+* `scroll`: Performs a scroll of the mouse scroll wheel.
+* `wait`: Wait specified seconds for the change to happen.
+* `terminate`: Terminate the current task and report its completion status.\
+"""
+
+_EVOCUA_S2_DESCRIPTION = """\
+Use a mouse and keyboard to interact with a computer, and take screenshots.
+* This is a web browser. You must click on links and buttons to navigate pages.
+* Some pages may take time to load or process actions, so you may need to wait and take successive screenshots to see the results of your actions. E.g. if you click on a link and a page doesn't load, try waiting and taking another screenshot.
+* The screen's resolution is 1000x1000.
+* Whenever you intend to move the cursor to click on an element like a link or button, you should consult a screenshot to determine the coordinates of the element before moving the cursor.
+* If you tried clicking on a link or button but it failed to load even after waiting, try adjusting your cursor position so that the tip of the cursor visually falls on the element that you want to click.
+* Make sure to click any buttons, links, icons, etc with the cursor tip in the center of the element. Don't click boxes on their edges unless asked.\
+"""
+
+_EVOCUA_S2_TOOLS_DEF = {
+    "type": "function",
+    "function": {
+        "name_for_human": "computer_use",
+        "name": "computer_use",
+        "description": _EVOCUA_S2_DESCRIPTION,
+        "parameters": {
+            "properties": {
+                "action": {
+                    "description": _EVOCUA_S2_ACTION_DESCRIPTION,
+                    "enum": [
+                        "key", "type", "mouse_move", "left_click", "left_click_drag",
+                        "right_click", "middle_click", "double_click", "triple_click",
+                        "scroll", "wait", "terminate", "key_down", "key_up",
+                    ],
+                    "type": "string",
+                },
+                "keys": {"description": "Required only by `action=key`.", "type": "array"},
+                "text": {"description": "Required only by `action=type`.", "type": "string"},
+                "coordinate": {"description": "The x,y coordinates for mouse actions.", "type": "array"},
+                "pixels": {"description": "The amount of scrolling.", "type": "number"},
+                "time": {"description": "The seconds to wait.", "type": "number"},
+                "status": {
+                    "description": "The status of the task.",
+                    "type": "string",
+                    "enum": ["success", "failure"],
+                },
+            },
+            "required": ["action"],
+            "type": "object",
+        },
+        "args_format": "Format the arguments as a JSON object.",
+    },
+}
+
+# Exact OSWorld S2 prompt template (verbatim), filled with our tools_def JSON.
 _EVOCUA_S2_SYSTEM = """\
 # Tools
 
@@ -101,32 +169,35 @@ You may call one or more functions to assist with the user query.
 
 You are provided with function signatures within <tools></tools> XML tags:
 <tools>
-""" + _EVOCUA_S2_TOOLS_XML + """
+{tools_xml}
 </tools>
 
 For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:
 <tool_call>
-{"name": <function-name>, "arguments": <args-json-object>}
+{{"name": <function-name>, "arguments": <args-json-object>}}
 </tool_call>
 
 # Response format
 
 Response format for every step:
 1) Action: a short imperative describing what to do in the UI.
-2) A single <tool_call>...</tool_call> block containing only the JSON: {"name": <function-name>, "arguments": <args-json-object>}.
+2) A single <tool_call>...</tool_call> block containing only the JSON: {{"name": <function-name>, "arguments": <args-json-object>}}.
 
 Rules:
 - Output exactly in the order: Action, <tool_call>.
 - Be brief: one sentence for Action.
 - Do not output anything else outside those parts.
-- If finishing, use action=terminate in the tool call."""
+- If finishing, use action=terminate in the tool call.""".format(
+    tools_xml=_json.dumps(_EVOCUA_S2_TOOLS_DEF)
+)
 
 
 def build_system_prompt_evocua_s2() -> str:
     """Return the EVOCUA S2 system prompt for use with EvoCUA-32B/8B via vLLM.
 
-    Uses the native OSWorld S2 prompt format with <tool_call> XML output.
-    Coordinates are in 0-999 range (relative mode), matching our mouse_click convention.
+    Mirrors the exact OSWorld S2 prompt structure (json.dumps tools_def, full action
+    list, verbatim template) with only the context description changed from
+    'desktop GUI' to 'web browser'.
     """
     return _EVOCUA_S2_SYSTEM
 

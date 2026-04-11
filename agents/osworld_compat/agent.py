@@ -284,18 +284,45 @@ class EVOCUAOsworldAgent(VLLMOsworldAgent):
                 else:
                     key_str = str(keys)
                 return f'keyboard_press("{key_str}")'
-            elif action == "scroll" and len(coord) == 2:
-                x, y = coord
+            elif action == "scroll":
                 pixels = args.get("pixels", 0)
-                # scroll_at(x, y, dx, dy) — EVOCUA scroll is vertical only
-                dy = -pixels if pixels else -300  # negative pixels = scroll up
+                # EvoCUA outputs `pixels` in pyautogui scroll-click units (not CSS px).
+                # pyautogui.scroll(N) sends N wheel clicks; each browser wheel click
+                # generates ~100 CSS px of scroll. Multiply to match OSWorld behaviour.
+                # Direction: EvoCUA negative pixels = scroll up → positive dy = scroll down.
+                dy = -pixels * 100 if pixels else -300
+                if len(coord) == 2:
+                    x, y = coord
+                else:
+                    # Model omitted coordinate — scroll at viewport centre (0-999 space)
+                    x, y = 500, 500
                 return f"scroll_at({x}, {y}, 0, {dy})"
             elif action == "terminate":
                 status = args.get("status", "success")
                 if status == "success":
-                    # AgentResponseEvaluator expects JSON: {"task_type": "mutate", "status": "SUCCESS", ...}
-                    mutate_response = '{"task_type": "mutate", "status": "SUCCESS", "retrieved_data": null}'
-                    return f'send_msg_to_user({repr(mutate_response)})'
+                    # Extract the model's answer from prose text before <tool_call>.
+                    # Remove <think>...</think> reasoning blocks first so only the
+                    # final answer text (if any) remains before the tool call tag.
+                    clean = _re.sub(r"<think>.*?</think>", "", response, flags=_re.DOTALL).strip()
+                    tool_call_idx = clean.find("<tool_call>")
+                    answer_text = clean[:tool_call_idx].strip() if tool_call_idx > 0 else ""
+
+                    if answer_text:
+                        # RETRIEVE task: model stated the answer in prose before terminating.
+                        # AgentResponseEvaluator checks retrieved_data against expected answer.
+                        final_json = _json.dumps({
+                            "task_type": "RETRIEVE",
+                            "status": "SUCCESS",
+                            "retrieved_data": [answer_text],
+                        })
+                    else:
+                        # MUTATE/NAVIGATE task: no prose answer, only network trace matters.
+                        final_json = _json.dumps({
+                            "task_type": "MUTATE",
+                            "status": "SUCCESS",
+                            "retrieved_data": None,
+                        })
+                    return f'send_msg_to_user({repr(final_json)})'
                 else:
                     return 'report_infeasible("Task cannot be completed.")'
 
