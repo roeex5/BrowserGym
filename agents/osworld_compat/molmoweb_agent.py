@@ -40,45 +40,83 @@ def _build_action_set() -> HighLevelActionSet:
     )
 
 
-def _simplify_goal_schema(goal: str) -> str:
-    """Replace a verbose JSON schema block in the goal with a short concrete instruction.
+def _wrap_msg_for_schema(raw_msg, goal: str) -> str | None:
+    """Wrap a model's raw send_msg_to_user message in the required JSON schema.
 
-    Some benchmarks (e.g. webarena_verified) append a multi-hundred-line Pydantic
-    JSON schema after a '---' separator to describe the required response format.
-    MolmoWeb is an action/navigation model — it cannot follow complex schemas, but
-    it can follow a short, concrete example.
+    Some benchmarks (e.g. webarena_verified) require the agent's final message to
+    be a JSON string with keys task_type / status / retrieved_data.  MolmoWeb is a
+    navigation model that was not trained to produce this format — it outputs plain
+    text answers like "[ANSWER] Rachel" or "2022-03-02".
 
-    This function is benchmark-agnostic: it triggers only when the goal contains
-    the '---\\nFinal response format:' separator pattern.  Any benchmark that does
-    not use this pattern is returned unchanged.
+    This function is benchmark-agnostic: it only activates when the goal text
+    contains the '---\\nFinal response format:' separator that those benchmarks
+    inject.  Goals without this separator (MiniWoB, OSWorld, etc.) are never
+    touched.
 
-    For retrieve tasks (schema contains 'retrieved_data'):
-        Replaces with: {"task_type": "retrieve", "status": "SUCCESS", "retrieved_data": [...]}
-    For action tasks:
-        Replaces with: {"task_type": "action", "status": "SUCCESS"}
+    Returns the reformatted message string, or None if the raw msg cannot be
+    reliably extracted (malformed / schema leak) — callers should fall back to
+    their original error handling in that case.
     """
     import re as _re
 
-    match = _re.search(r"\n-{3,}\nFinal response format:", goal)
-    if not match:
-        return goal
+    if not _re.search(r"\n-{3,}\nFinal response format:", goal):
+        # No schema section — pass the raw value through unchanged as a string.
+        return str(raw_msg) if not isinstance(raw_msg, dict) else None
 
-    intent = goal[: match.start()].strip()
-    schema_section = goal[match.start() :]
+    # Extract the plain text answer from whatever the model produced.
+    # We unwrap nested dicts (up to 5 levels) looking for a string value.
+    value = raw_msg
+    for _ in range(5):
+        if isinstance(value, str):
+            break
+        if not isinstance(value, dict):
+            return None
+        if "$defs" in value:
+            # Pure schema leak — no answer inside
+            return None
+        # Prefer "msg" key; fall back to the first string-valued key
+        if "msg" in value:
+            value = value["msg"]
+        else:
+            str_values = [v for v in value.values() if isinstance(v, str) and v.strip()]
+            if not str_values:
+                return None
+            value = str_values[0]
 
-    if "retrieved_data" in schema_section:
-        hint = (
-            'When you have found the answer, call send_msg_to_user with a JSON string:\n'
-            '{"task_type": "retrieve", "status": "SUCCESS", "retrieved_data": [answer1, answer2, ...]}\n'
-            "Put each answer as a separate string element. Use a JSON array even for a single value."
-        )
-    else:
-        hint = (
-            'When done, call send_msg_to_user with:\n'
-            '{"task_type": "action", "status": "SUCCESS"}'
-        )
+    if not isinstance(value, str):
+        return None
 
-    return f"{intent}\n\n{hint}"
+    # Strip common prefixes the model adds: "[ANSWER] Rachel", "Answer: ..."
+    answer_text = _re.sub(r"^\s*(\[ANSWER\]|Answer:)\s*", "", value).strip()
+    if not answer_text:
+        return None
+
+    is_retrieve = "retrieved_data" in goal
+    if not is_retrieve:
+        return json.dumps({"task_type": "action", "status": "SUCCESS"})
+
+    # Split into individual items for retrieved_data.
+    # Use ", " as delimiter but only if there are no numbers/URLs that might
+    # contain commas inside — keep it conservative.
+    if answer_text.startswith("[") and answer_text.endswith("]"):
+        # Already looks like a JSON array — try to use it directly
+        try:
+            items = json.loads(answer_text)
+            if isinstance(items, list):
+                return json.dumps({
+                    "task_type": "retrieve",
+                    "status": "SUCCESS",
+                    "retrieved_data": [str(x) for x in items],
+                })
+        except json.JSONDecodeError:
+            pass
+
+    # Plain string — wrap as single-element array
+    return json.dumps({
+        "task_type": "retrieve",
+        "status": "SUCCESS",
+        "retrieved_data": [answer_text],
+    })
 
 
 def _build_prompt(
@@ -161,7 +199,7 @@ class MolmoWebAgent(Agent):
         titles = obs.get("open_pages_titles", [""])
         return {
             "screenshot": obs["screenshot"],
-            "goal": _simplify_goal_schema(obs["goal"]),
+            "goal": obs["goal"],
             "page_url": urls[page_index] if page_index < len(urls) else "",
             "page_title": titles[page_index] if page_index < len(titles) else "",
             "page_index": page_index,
@@ -198,7 +236,9 @@ class MolmoWebAgent(Agent):
         )
         response_text = response.choices[0].message.content
 
-        # Extract thought + action name for the next prompt's PREVIOUS STEPS section
+        # Extract thought + action name for the next prompt's PREVIOUS STEPS section.
+        # Also intercept send_msg_to_user to reformat the answer for benchmarks that
+        # require a structured JSON response (detected from the goal text).
         thought = ""
         step_str = "unknown"
         try:
@@ -208,6 +248,21 @@ class MolmoWebAgent(Agent):
             step_str = action_obj.get("name", "unknown")
             if "x" in action_obj and "y" in action_obj:
                 step_str += f"(x={float(action_obj['x']):.1f}, y={float(action_obj['y']):.1f})"
+
+            # Post-process send_msg_to_user: if the goal has a required JSON schema
+            # (benchmark-injected), extract the model's plain-text answer and wrap
+            # it in the required format.  Only triggers when _wrap_msg_for_schema
+            # detects the '---\nFinal response format:' separator in the goal.
+            if action_obj.get("name") == "send_msg_to_user":
+                raw_msg = action_obj.get("msg", "")
+                wrapped = _wrap_msg_for_schema(raw_msg, obs["goal"])
+                if wrapped is not None and wrapped != str(raw_msg):
+                    logger.info("molmoweb_agent: reformatted send_msg answer for schema")
+                    action_obj = dict(action_obj)
+                    action_obj["msg"] = wrapped
+                    pred = dict(pred)
+                    pred["action"] = action_obj
+                    response_text = json.dumps(pred)
         except Exception as e:
             logger.warning("molmoweb_act: failed to parse model response as JSON: %r", e)
 
