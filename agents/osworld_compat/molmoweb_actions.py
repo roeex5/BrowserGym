@@ -18,7 +18,7 @@ def molmoweb_act(action_json_str: str):
     or a bare action dict:
         '{"name": "click", "x": 50.0, "y": 30.0}'
 
-    Coordinates are percentages (0–100); converted to viewport pixels at
+    Coordinates are percentages (0-100); converted to viewport pixels at
     execution time using window.innerWidth / window.innerHeight.
 
     Examples:
