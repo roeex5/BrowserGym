@@ -148,10 +148,29 @@ def molmoweb_act(action_json_str: str):
         msg = action.get("msg", "")
         # Guard against JSON-schema leakage: model sometimes outputs the full
         # Pydantic schema dict (contains "$defs") instead of a plain answer.
-        # Treat that as a noop to avoid terminating the episode with a wrong answer.
+        # The model also wraps the answer in a nested dict like:
+        #   {"$type": "send_msg_to_user", "msg": "[ANSWER] Rachel"}
+        # In that case, recursively unwrap the "msg" key to get the actual string.
+        depth = 0
+        while isinstance(msg, dict) and depth < 5:
+            if "$defs" in msg:
+                # Pure schema leak — no answer to extract
+                report_infeasible_instructions(
+                    f"molmoweb_act: send_msg_to_user received a schema dict: {str(msg)[:200]}"
+                )
+                return
+            if "msg" in msg:
+                msg = msg["msg"]
+                depth += 1
+            else:
+                # Dict with no "msg" key and no "$defs" — can't extract answer
+                report_infeasible_instructions(
+                    f"molmoweb_act: send_msg_to_user received an unrecognised dict: {str(msg)[:200]}"
+                )
+                return
         if isinstance(msg, dict):
             report_infeasible_instructions(
-                f"molmoweb_act: send_msg_to_user received a dict (likely schema leak): {str(msg)[:200]}"
+                f"molmoweb_act: send_msg_to_user msg still a dict after unwrapping: {str(msg)[:200]}"
             )
             return
         send_message_to_user(str(msg))
