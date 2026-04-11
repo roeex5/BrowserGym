@@ -131,11 +131,16 @@ def chat_completions(req: ChatRequest):
         tokenize=False,
     )
 
-    # Process with MolmoWeb processor
+    # Process with MolmoWeb processor.
+    # return_mm_token_type_ids=False is required: Molmo2 uses pure causal attention;
+    # enabling mm token_type_ids would apply bidirectional attention to image tokens,
+    # which contradicts training and corrupts coordinate predictions.
     inputs = _processor(
         images=images[0] if len(images) == 1 else images,
         text=prompt_text,
+        padding=True,
         return_tensors="pt",
+        return_mm_token_type_ids=False,
     )
     inputs = {k: v.to(_model.device) for k, v in inputs.items()}
     input_len = inputs["input_ids"].shape[-1]
