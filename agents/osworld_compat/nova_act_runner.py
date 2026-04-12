@@ -56,23 +56,30 @@ _URL_PLACEHOLDERS = {
     "__MAP__": "WA_MAP",
 }
 
-# Standard webarena credentials (same across all deployments)
+# Standard webarena credentials.
+# Each entry: login_url_suffix, and a list of (css_selector, value) pairs for form fill.
+# Using CSS selectors (not ARIA labels) for robustness across Magento/Reddit/GitLab forms.
 _CREDENTIALS: dict[str, dict] = {
     "shopping": {
         "login_url_suffix": "/customer/account/login/",
-        "fields": [("Email", True, "emma.lopez@gmail.com"), ("Password", True, "Password.123")],
+        # Magento 2: #email / #pass are stable IDs on the login form
+        "selectors": [("#email", "emma.lopez@gmail.com"), ("#pass", "Password.123")],
+        "verify_selector": ".customer-name",  # visible only when logged in
     },
     "shopping_admin": {
         "login_url_suffix": "",  # base URL is already the admin panel
-        "fields": [("Username", False, "admin"), ("Password", False, "admin1234!")],
+        "selectors": [("#username", "admin"), ("#login", "admin1234!")],
+        "verify_selector": ".admin-user",
     },
     "reddit": {
         "login_url_suffix": "/login",
-        "fields": [("Username", False, "MarvelsGrantMan136"), ("Password", False, "temp_name")],
+        "selectors": [("input[name='username']", "MarvelsGrantMan136"), ("input[name='password']", "temp_name")],
+        "verify_selector": None,
     },
     "gitlab": {
         "login_url_suffix": "/users/sign_in",
-        "fields": [("Username or email", False, "byteblaze"), ("Password", False, "hello1234")],
+        "selectors": [("#user_login", "byteblaze"), ("#user_password", "hello1234")],
+        "verify_selector": None,
     },
 }
 
@@ -132,12 +139,18 @@ async def _login_site(page, site: str) -> None:
     login_url = base_url.rstrip("/") + cred["login_url_suffix"]
     try:
         await page.goto(login_url, wait_until="domcontentloaded", timeout=20_000)
-        for label, exact, value in cred["fields"]:
-            locator = page.get_by_label(label, exact=exact)
+        for selector, value in cred["selectors"]:
+            locator = page.locator(selector).first
+            await locator.wait_for(state="visible", timeout=10_000)
             await locator.fill(value)
         await page.keyboard.press("Enter")
         await page.wait_for_load_state("networkidle", timeout=20_000)
-        logger.debug("Logged in to %s", site)
+        # Verify login succeeded by checking URL (login page = failure)
+        current_url = page.url
+        if "login" in current_url.lower() or "sign_in" in current_url.lower():
+            logger.warning("Login to %s may have failed — still on login page: %s", site, current_url)
+        else:
+            logger.info("Logged in to %s (now at %s)", site, current_url)
     except Exception as e:
         logger.warning("Login to %s failed (will attempt task anyway): %s", site, e)
 
