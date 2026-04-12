@@ -94,6 +94,7 @@ async def run_one(subdomain: str, seed: int, api_key: str, miniwob_url: str) -> 
             starting_page=task_url,
             nova_act_api_key=api_key,
             headless=True,
+            ignore_https_errors=True,  # allows http://localhost URLs
         ) as nova:
             page = nova.page
 
