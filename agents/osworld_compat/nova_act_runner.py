@@ -257,6 +257,25 @@ async def run_one(
             break
 
         except Exception as exc:
+            # Check for ActAgentFailed — Nova Act ran but explicitly declared task uncompletable.
+            # This is a graceful 0-reward outcome, not a bug; don't log as error.
+            try:
+                from nova_act.types.act_errors import ActAgentFailed as _ActAgentFailed
+                if isinstance(exc, _ActAgentFailed):
+                    n_steps = (
+                        exc.metadata.num_steps_executed
+                        if hasattr(exc, "metadata") and exc.metadata
+                        else n_steps
+                    )
+                    logger.info(
+                        "Task %s: Nova Act declared task uncompletable (reward=0): %s",
+                        task_name, str(exc)[:120],
+                    )
+                    error = None
+                    break
+            except ImportError:
+                pass
+
             exc_str = str(exc)
             is_rate_limit = any(kw in exc_str.lower() for kw in _RATE_LIMIT_KEYWORDS)
             if is_rate_limit and attempt < 2:
