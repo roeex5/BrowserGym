@@ -206,6 +206,8 @@ async def run_one(
                 starting_page=starting_page,
                 nova_act_api_key=nova_act_api_key,
                 replayable=False,  # faster; trajectory file not needed for eval
+                headless=True,
+                ignore_https_errors=True,  # allows http://localhost webarena URLs
             ) as nova:
                 page = nova.page
 
